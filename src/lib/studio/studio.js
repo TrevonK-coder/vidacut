@@ -4,6 +4,7 @@
 // The URL and publishable key are public by design (they are in TrendSync's page too); no secret lives here.
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://tniprxbgdcixrjoilprx.supabase.co';
 const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_KOM89JSU2hulpautIh4Wjg_yLyDTan_';
+import { gtbAuth } from './gtbAuth.js';
 export const FLOOR = 'https://floor.gladtobuild.tech';
 export const STUDIO = 'https://studio.gladtobuild.tech';
 
@@ -19,7 +20,7 @@ let clientP;
 // Loaded only when a job link is opened, so plain Vidacut stays as light as before.
 export function studio() {
   clientP ||= import('@supabase/supabase-js').then(({ createClient }) =>
-    createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { storageKey: 'vidacut-studio-auth', persistSession: true, autoRefreshToken: true } }));
+    createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { storageKey: 'vidacut-studio-auth', persistSession: true, autoRefreshToken: true, ...gtbAuth() } }));
   return clientP;
 }
 
