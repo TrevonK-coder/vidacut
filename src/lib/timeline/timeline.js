@@ -24,7 +24,35 @@ const r3 = n => Math.round(n * 1000) / 1000;
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 
 export function emptyProject({ name = 'Untitled edit', formatId = '9:16', kitId = 'punchy', look = {} } = {}) {
-  return { version: 1, name, formatId, kitId, look, media: [], clips: [], texts: [], music: null, endCard: null };
+  return { version: 1, id: newId('p'), name, formatId, kitId, look, media: [], clips: [], texts: [], music: null, endCard: null };
+}
+
+/** Older saved edits have no id; give them one so they can be saved to the account. */
+export const withId = p => (p.id ? p : { ...p, id: newId('p') });
+
+/** Bin items the edit uses (clips and music) that have no file on this device. */
+export function missingMedia(p, hasFile) {
+  const used = new Set([...p.clips.map(c => c.mediaId), p.music?.mediaId].filter(Boolean));
+  return p.media.filter(m => used.has(m.id) && !hasFile(m.id));
+}
+
+/**
+ * Matches files the person adds to bin items that lost their file (an edit opened on another device).
+ * A file matches by name and kind, and for video by length too (within half a second).
+ * Returns { p, files, rest }: the project with thumbnails filled in, files keyed by the old ids, and the unmatched items.
+ */
+export function relink(p, items, itemFiles, hasFile) {
+  const open = missingMedia(p, hasFile);
+  const files = {}, rest = [];
+  let media = p.media;
+  for (const it of items) {
+    const m = open.find(x => !files[x.id] && x.kind === it.kind && x.name === it.name
+      && (it.kind === 'audio' || !(x.duration > 0) || Math.abs(x.duration - it.duration) < 0.5));
+    if (!m) { rest.push(it); continue; }
+    files[m.id] = itemFiles[it.id];
+    media = media.map(x => (x.id === m.id ? { ...x, thumb: it.thumb || x.thumb, duration: x.duration || it.duration } : x));
+  }
+  return { p: media === p.media ? p : { ...p, media }, files, rest };
 }
 
 /** Seconds a clip lasts on the timeline (after speed). */
