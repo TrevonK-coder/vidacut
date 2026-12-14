@@ -10,6 +10,8 @@ import ScriptBrief from './components/ScriptBrief/ScriptBrief';
 import VisualLogistics from './components/VisualLogistics/VisualLogistics';
 import SettingsPanel from './components/SettingsPanel/SettingsPanel';
 import GTBHub from './components/GTBHub/GTBHub';
+import StudioJob from './components/StudioJob/StudioJob';
+import { readJobLink, STUDIO } from './lib/studio/studio';
 import { PlanProvider } from './context/PlanContext';
 import { getKit, getFormat, QUALITIES } from './lib/autoedit/kits';
 import { inspectClip, findBeats } from './lib/autoedit/media';
@@ -75,6 +77,9 @@ function AppInner() {
 
   // Start choice: null = show modal; 'ai' = AI wizard; 'manual' = pro editor
   const [editorMode, setEditorMode] = useState(null);
+  // A factory reel opened from TrendSync (?job=…&mode=…), and the job once it is loaded.
+  const [jobLink, setJobLink] = useState(() => readJobLink());
+  const [studioJob, setStudioJob] = useState(null);
 
   // AI wizard state
   const [currentStep, setCurrentStep] = useState(1);
@@ -242,11 +247,27 @@ function AppInner() {
       </header>
 
       <main className="wizard-content">
+        {studioJob && activeMode === 'editor' && (
+          <div className="studio-banner" role="note">
+            <b>Factory reel:</b> {studioJob.title} · {studioJob.page}
+            <span className="text-muted">When it is done, download the MP4 and send it to Trev from TrendSync.</span>
+            <a href={STUDIO}>Back to TrendSync</a>
+          </div>
+        )}
         {/* ─── Editor Mode ─── */}
         {activeMode === 'editor' && (
           <>
             {/* Start Modal */}
-            {!editorMode && (
+            {!editorMode && jobLink && (
+              <StudioJob link={jobLink}
+                onCancel={() => { setJobLink(null); window.history.replaceState(null, '', window.location.pathname); }}
+                onReady={({ mode, files, brief: words, kitId: kit, job }) => {
+                  setVideos(files); setBrief(words); setKitId(kit); setFormatId('9:16');
+                  setStudioJob(job); setJobLink(null);
+                  setEditorMode(mode); setCurrentStep(mode === 'ai' ? 2 : 1);
+                }} />
+            )}
+            {!editorMode && !jobLink && (
               <StartModal onChoose={(choice) => {
                 setEditorMode(choice);
                 if (choice === 'ai') setCurrentStep(1);
