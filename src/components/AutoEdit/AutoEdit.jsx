@@ -64,7 +64,7 @@ export function BriefStep({ brief, setBrief, kitId, setKitId, formatId, setForma
 }
 
 /** Step 3: the AI's plan, editable, with the QA check. */
-export function PlanStep({ plan, setPlan, kitId, hasMusic, onBack, onReplan, onRender, planning }) {
+export function PlanStep({ plan, setPlan, kitId, hasMusic, onBack, onReplan, onRender, onTimeline, planning }) {
   const kit = getKit(kitId);
   const [hook, setHook] = useState(plan.hook);
   const [caps, setCaps] = useState(plan.sections.map(s => s.caption));
@@ -121,6 +121,7 @@ export function PlanStep({ plan, setPlan, kitId, hasMusic, onBack, onReplan, onR
         <button className="btn-secondary" onClick={onReplan} disabled={planning}>
           <RefreshCw size={16} className={planning ? 'spin' : ''} /> New plan
         </button>
+        {onTimeline && <button className="btn-secondary" onClick={() => { setPlan(live); onTimeline(live); }}>✂️ Fine-tune on the timeline</button>}
         <button className="btn-primary" onClick={() => { setPlan(live); onRender(live); }}>✨ Render video</button>
       </div>
     </div>

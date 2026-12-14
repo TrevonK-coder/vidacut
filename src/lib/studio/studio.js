@@ -7,6 +7,7 @@ const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_K
 import { gtbAuth } from './gtbAuth.js';
 export const FLOOR = 'https://floor.gladtobuild.tech';
 export const STUDIO = 'https://studio.gladtobuild.tech';
+export const HUB = 'https://www.gladtobuild.tech';
 
 export function readJobLink() {
   const q = new URLSearchParams(window.location.search);

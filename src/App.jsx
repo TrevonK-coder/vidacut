@@ -4,7 +4,8 @@ import MediaSelector from './components/MediaSelector/MediaSelector';
 import { BriefStep, PlanStep } from './components/AutoEdit/AutoEdit';
 import AILoading from './components/AILoading/AILoading';
 import EditorPanel from './components/EditorPanel/EditorPanel';
-import VideoEditor from './components/VideoEditor/VideoEditor';
+import TimelineEditor from './components/TimelineEditor/TimelineEditor';
+import AccountBar from './components/AccountBar/AccountBar';
 import PreProdHub from './components/PreProdHub/PreProdHub';
 import ScriptBrief from './components/ScriptBrief/ScriptBrief';
 import VisualLogistics from './components/VisualLogistics/VisualLogistics';
@@ -17,6 +18,7 @@ import { PlanProvider } from './context/PlanContext';
 import { getKit, getFormat, QUALITIES } from './lib/autoedit/kits';
 import { inspectClip, findBeats } from './lib/autoedit/media';
 import { makePlan } from './lib/autoedit/planner';
+import { fromPlan } from './lib/timeline/timeline';
 import { renderPlan } from './lib/autoedit/renderer';
 import { DEFAULT_SETTINGS } from './lib/editing/effectsProcessor';
 import { driver } from 'driver.js';
@@ -53,12 +55,12 @@ function StartModal({ onChoose }) {
           <button className="start-card start-card-manual" onClick={() => onChoose('manual')}>
             <div className="start-card-icon"><Scissors size={32} /></div>
             <div>
-              <h3>✂️ Manual Edit</h3>
-              <p>Open the professional editor — full control with timeline, transitions, color grading, text overlays and more.</p>
+              <h3>✂️ Timeline Editor</h3>
+              <p>Cut it yourself on a real timeline. What you see in the preview is exactly what exports.</p>
               <ul>
-                <li>🎞 Timeline-based editing</li>
-                <li>🎨 Color grading tools</li>
-                <li>💬 Text & title overlays</li>
+                <li>🎞 Trim, split and reorder clips, undo anything</li>
+                <li>💬 Captions in the kit fonts, music under clip sound</li>
+                <li>💾 Saves on your device as you go</li>
               </ul>
             </div>
             <span className="start-card-cta">Open Editor <ChevronRight size={16} /></span>
@@ -82,6 +84,7 @@ function AppInner() {
   const [jobLink, setJobLink] = useState(() => readJobLink());
   const [studioJob, setStudioJob] = useState(null);
   const [manualCut, setManualCut] = useState(null); // export from the manual editor, offered to the job
+  const [timelineStart, setTimelineStart] = useState(null); // an AI plan opened on the timeline: { project, files }
 
   // AI wizard state
   const [currentStep, setCurrentStep] = useState(1);
@@ -101,6 +104,8 @@ function AppInner() {
   const [outputVideoUrl, setOutputVideoUrl] = useState(null);
   const [error, setError] = useState(null);
   const [editorSettings, setEditorSettings] = useState(null);
+  const [clipInfos, setClipInfos] = useState([]);   // inspectClip results, kept so the plan can open on the timeline
+  const [musicInfo, setMusicInfo] = useState(null);
 
   // --- Guided Tour Logic ---
   React.useEffect(() => {
@@ -143,6 +148,7 @@ function AppInner() {
       const clips = [];
       for (const f of videos) clips.push(await inspectClip(f));
       const music = audio ? await findBeats(audio) : null;
+      setClipInfos(clips); setMusicInfo(music);
       const p = await makePlan({ brief, kit: getKit(kitId), clips, music, length });
       setPlan(p);
       setPlanVersion(v => v + 1);
@@ -179,6 +185,17 @@ function AppInner() {
     }
   };
 
+  // The AI's cut, opened on the timeline to fine-tune by hand (same clips, same words, same look).
+  const openOnTimeline = (usePlan = plan) => {
+    if (!usePlan) return;
+    const project = fromPlan(usePlan, { files: videos, infos: clipInfos, kitId, formatId, music: audio, musicInfo,
+      look: editorSettings?.settings && JSON.stringify(editorSettings.settings) !== JSON.stringify(DEFAULT_SETTINGS) ? editorSettings.settings : {} });
+    const files = Object.fromEntries(videos.map((f, i) => [`m${i}`, f]));
+    if (audio) files.music = audio;
+    setTimelineStart({ project, files });
+    setEditorMode('manual');
+  };
+
   const handleDownload = () => {
     if (!outputVideoUrl) return;
     const a = document.createElement('a');
@@ -198,13 +215,17 @@ function AppInner() {
     setEditorMode(null); // back to start modal
   };
 
-  // Manual editor: full-screen
+  // Timeline editor: full-screen
   if (activeMode === 'editor' && editorMode === 'manual') {
     return (
       <>
-        <VideoEditor
-          onBack={() => setEditorMode(null)}
-          initialFiles={videos}
+        <TimelineEditor
+          key={timelineStart ? 'plan' : 'files'}
+          onBack={() => { setTimelineStart(null); setEditorMode(timelineStart ? 'ai' : null); }}
+          initial={timelineStart}
+          initialFiles={timelineStart ? [] : videos}
+          jobId={studioJob?.id || null}
+          jobTitle={studioJob ? `${studioJob.title} · ${studioJob.page}` : ''}
           onExported={studioJob ? setManualCut : undefined}
         />
         {studioJob && manualCut && (
@@ -225,6 +246,7 @@ function AppInner() {
             <span className="gradient-text">Vidacut</span> AI
           </div>
           <div className="header-controls">
+            <AccountBar />
             <div className="mode-toggle">
               <button
                 className={`mode-btn ${activeMode === 'editor' ? 'active' : ''}`}
@@ -310,7 +332,8 @@ function AppInner() {
                 {currentStep === 3 && plan && (
                   <div className="wizard-step glass-panel">
                     <PlanStep key={planVersion} plan={plan} setPlan={setPlan} kitId={kitId} hasMusic={!!audio}
-                      planning={planning} onBack={() => setCurrentStep(2)} onReplan={handlePlan} onRender={handleGenerate} />
+                      planning={planning} onBack={() => setCurrentStep(2)} onReplan={handlePlan} onRender={handleGenerate}
+                      onTimeline={openOnTimeline} />
                   </div>
                 )}
                 {currentStep === 4 && (
@@ -336,10 +359,7 @@ function AppInner() {
                           <button className="btn-secondary" onClick={handleStartOver}>Start Over</button>
                           <button className="btn-secondary" onClick={() => setCurrentStep(3)}>✏️ Change words</button>
                           <button className="btn-secondary" onClick={() => handleGenerate()}>🔄 Re-Render with Effects</button>
-                          <button className="btn-secondary" onClick={() => {
-                            setVideos([{ name: 'AI_Generated_Cut.mp4', url: outputVideoUrl }]);
-                            setEditorMode('manual');
-                          }}>✂️ Refine in Editor</button>
+                          <button className="btn-secondary" onClick={() => openOnTimeline()}>✂️ Fine-tune on the timeline</button>
                           <button className="btn-primary" onClick={handleDownload}>⬇ Download MP4</button>
                         </div>
                         {studioJob && <SendCut job={studioJob} videoUrl={outputVideoUrl} />}
