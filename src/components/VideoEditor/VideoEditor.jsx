@@ -107,7 +107,7 @@ function FilterThumb({ filter, videoUrl, active, onSelect }) {
 }
 
 // ─── Main Editor ─────────────────────────────────────────────────────────────
-export default function VideoEditor({ onBack, initialFiles = [] }) {
+export default function VideoEditor({ onBack, initialFiles = [], onExported }) {
     // Clips
     const [clips, setClips] = useState(() =>
         initialFiles.map((f, i) => ({
@@ -253,6 +253,7 @@ export default function VideoEditor({ onBack, initialFiles = [] }) {
             );
             const a = Object.assign(document.createElement('a'), { href: url, download: 'vidacut_edit.mp4' });
             a.click();
+            onExported?.(url);
         } catch (e) { alert('Export failed: ' + e.message); }
         finally { setExporting(false); }
     };

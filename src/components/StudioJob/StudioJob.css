@@ -8,3 +8,14 @@
 .sj-form .btn-group { flex-wrap: wrap; }
 .studio-banner { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; padding: 0.55rem 0.9rem; margin: 0 auto 1rem; max-width: 900px; border-radius: var(--border-radius-sm); background: rgba(99,102,241,0.12); border: 1px solid rgba(99,102,241,0.35); font-size: 0.88rem; }
 .studio-banner a { color: var(--text-primary); margin-left: auto; }
+.sj-send { position: relative; display: flex; flex-direction: column; gap: 0.7rem; padding: 1.1rem; margin: 1rem auto 0; max-width: 560px; text-align: left; }
+.sj-send h3 { display: flex; align-items: center; gap: 0.5rem; margin: 0; }
+.sj-x { position: absolute; top: 0.6rem; right: 0.6rem; background: none; border: 0; color: var(--text-secondary); cursor: pointer; }
+.sj-field { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.88rem; color: var(--text-secondary); }
+.sj-field input, .sj-linkrow input { padding: 0.65rem 0.8rem; border-radius: var(--border-radius-sm); border: 1px solid rgba(255,255,255,0.12); background: var(--bg-surface); color: var(--text-primary); font: inherit; }
+.sj-linkrow { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.sj-linkrow input { flex: 1 1 220px; min-width: 0; }
+.sj-ok { display: flex; align-items: center; gap: 0.5rem; color: var(--success); flex-wrap: wrap; }
+.sj-ok a { color: var(--text-primary); }
+.sj-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 1rem; background: rgba(0,0,0,0.6); overflow-y: auto; }
+.sj-overlay .sj-send { margin: 0; width: 100%; background: var(--bg-surface); }
