@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   ChevronLeft, Play, Pause, SkipBack, Scissors, Trash2, Undo2, Redo2, ZoomIn, ZoomOut,
-  Download, Type, Save, RefreshCw, X, AlertTriangle, CheckCircle2,
+  Download, Type, Save, RefreshCw, X, AlertTriangle, CheckCircle2, Cloud, FolderOpen,
 } from 'lucide-react';
 import * as T from '../../lib/timeline/timeline';
 import { historyReducer, initHistory } from '../../lib/timeline/history';
 import { saveProject, loadProject, dropProject, slotFor } from '../../lib/timeline/store';
+import { cloudSave, cloudLoad, cloudList, cloudUser, cloudSlotFor } from '../../lib/timeline/cloud';
 import { inspectClip } from '../../lib/autoedit/media';
 import { renderPlan } from '../../lib/autoedit/renderer';
 import { getKit, getFormat, QUALITIES } from '../../lib/autoedit/kits';
@@ -53,7 +54,7 @@ async function readFiles(fileList) {
  * Export renders exactly what the timeline shows, with the same engine as the AI edit.
  */
 export default function TimelineEditor({ onBack, initial = null, initialFiles = [], jobId = null, jobTitle = '', onExported }) {
-  const [hist, dispatch] = useReducer(historyReducer, null, () => initHistory(initial?.project || T.emptyProject({ name: jobTitle || 'Untitled edit' })));
+  const [hist, dispatch] = useReducer(historyReducer, null, () => initHistory(initial?.project ? T.withId(initial.project) : T.emptyProject({ name: jobTitle || 'Untitled edit' })));
   const project = hist.present;
   const commit = useCallback((update, merge) => dispatch({ type: 'commit', update, merge }), []);
   const filesRef = useRef(initial?.files || {});
@@ -64,11 +65,15 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
   const [px, setPx] = useState(40);
   const [busy, setBusy] = useState(initialFiles.length ? 'Reading your clips…' : '');
   const [saved, setSaved] = useState(null); // { at } | { error }
+  const [cloud, setCloud] = useState({ user: null, at: null, error: null }); // saving to the person's account
+  const [library, setLibrary] = useState(null); // { list, error } while "Your saved edits" is open
+  const cloudSlotRef = useRef(null); // set when an edit is opened from the account list
   const [resume, setResume] = useState(null);
   const [exp, setExp] = useState(null); // { stage, pct, status, url, error, quality }
   const importRef = useRef(null);
   const importKind = useRef('video');
   const slot = slotFor(jobId);
+  const cloudSlot = cloudSlotRef.current || cloudSlotFor(jobId, project);
   const kit = getKit(project.kitId);
   const total = T.totalLen(project);
   const ops = T;
@@ -90,33 +95,80 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
     try {
       const { items, files } = await readFiles(list);
       if (!items.length) { setBusy(''); return; }
-      filesRef.current = { ...filesRef.current, ...files };
+      if (replace) {
+        filesRef.current = { ...filesRef.current, ...files };
+        syncUrls();
+        dispatch({ type: 'reset', present: T.addMedia(T.emptyProject({ name: jobTitle || 'Untitled edit' }), items) });
+        return;
+      }
+      // Files that belong to an edit opened from another device go back into their place.
+      const has = id => !!filesRef.current[id];
+      const r = T.relink(projectRef.current, items, files, has);
+      const extra = Object.fromEntries(r.rest.map(it => [it.id, files[it.id]]));
+      filesRef.current = { ...filesRef.current, ...r.files, ...extra };
       syncUrls();
-      if (replace) dispatch({ type: 'reset', present: T.addMedia(T.emptyProject({ name: jobTitle || 'Untitled edit' }), items) });
-      else commit(p => T.addMedia(p, items));
+      commit(p => {
+        const linked = r.p === projectRef.current ? p : { ...p, media: p.media.map(m => r.p.media.find(x => x.id === m.id) || m) };
+        return r.rest.length ? T.addMedia(linked, r.rest) : linked;
+      });
     } finally { setBusy(''); }
   }, [commit, jobTitle, syncUrls]);
+  const projectRef = useRef(project);
+  useEffect(() => { projectRef.current = project; });
 
   // First open: clips handed in, or offer the last saved edit.
   const started = useRef(false);
   useEffect(() => {
     if (started.current) return; started.current = true;
+    cloudUser().then(user => setCloud(c => ({ ...c, user }))).catch(() => {});
     if (initial?.project) return;
-    loadProject(slot).then(rec => {
-      if (rec?.project?.clips?.length) {
+    const local = loadProject(slot).catch(() => null);
+    // A factory reel may have been edited on another device: use whichever copy is newer.
+    const remote = jobId ? cloudLoad(`job:${jobId}`).catch(() => null) : Promise.resolve(null);
+    Promise.all([local, remote]).then(([rec, cl]) => {
+      let pick = rec?.project?.clips?.length ? rec : null;
+      if (cl?.project?.clips?.length && (!pick || cl.savedAt > pick.savedAt + 1000)) {
+        const sameEdit = pick && pick.project.id && pick.project.id === cl.project.id;
+        pick = { project: cl.project, files: sameEdit ? pick.files : {}, savedAt: cl.savedAt, fromAccount: true };
+      }
+      if (pick) {
         if (initialFiles.length && !jobId) { addFiles(initialFiles, { replace: true }); return; }
-        setResume(rec);
-        if (initialFiles.length) addFiles(initialFiles, { replace: true });
-      } else if (initialFiles.length) addFiles(initialFiles, { replace: true });
-    }).catch(() => { if (initialFiles.length) addFiles(initialFiles, { replace: true }); });
+        setResume(pick);
+      }
+      if (initialFiles.length) addFiles(initialFiles, { replace: true });
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const resumeSaved = () => {
-    filesRef.current = { ...resume.files };
+  // Opens a saved edit. Files it lost (opened on another device) are taken from clips already loaded here,
+  // such as a factory reel's clips, when the names match; anything else asks to be added again.
+  const openSaved = (savedProject, savedFiles = {}) => {
+    const loaded = project.media.filter(m => filesRef.current[m.id])
+      .map(m => ({ ...m, id: `x-${m.id}`, file: filesRef.current[m.id] }));
+    let p = T.withId(savedProject);
+    const files = { ...savedFiles };
+    if (loaded.length) {
+      const r = T.relink(p, loaded, Object.fromEntries(loaded.map(m => [m.id, m.file])), id => !!files[id]);
+      p = r.p; Object.assign(files, r.files);
+    }
+    filesRef.current = files;
     syncUrls();
-    dispatch({ type: 'reset', present: resume.project });
-    setResume(null); setTime(0); setSel(null);
+    dispatch({ type: 'reset', present: p });
+    setTime(0); setSel(null);
+  };
+  const resumeSaved = () => { openSaved(resume.project, resume.files); setResume(null); };
+
+  const openLibrary = () => {
+    setLibrary({ list: null });
+    cloudList().then(list => setLibrary(l => l && { list })).catch(e => setLibrary(l => l && { list: [], error: e.message }));
+  };
+  const openFromAccount = async row => {
+    setLibrary(null); setBusy('Opening your edit…');
+    try {
+      const rec = await cloudLoad(row.slot);
+      if (rec?.project) { cloudSlotRef.current = row.slot; openSaved(rec.project); }
+    } catch (e) { setCloud(c => ({ ...c, error: e.message })); }
+    finally { setBusy(''); }
   };
 
   // Save on this device a moment after each change.
@@ -129,6 +181,17 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
     }, 1200);
     return () => clearTimeout(t);
   }, [project, slot, resume]);
+
+  // Save to the person's account a little later, when signed in (edit data only, no video).
+  useEffect(() => {
+    if (!cloud.user || !project.clips.length || resume) return;
+    const t = setTimeout(() => {
+      cloudSave(cloudSlot, T.serialise(project))
+        .then(r => r && setCloud(c => ({ ...c, at: r.at, error: null })))
+        .catch(e => setCloud(c => ({ ...c, error: e.message })));
+    }, 4000);
+    return () => clearTimeout(t);
+  }, [project, cloudSlot, cloud.user, resume]);
 
   // Keep the playhead and selection valid as the edit changes.
   useEffect(() => { if (time > total) setTime(total); }, [total, time]);
@@ -232,7 +295,13 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
   };
 
   const canUndo = hist.past.length > 0, canRedo = hist.future.length > 0;
-  const savedText = useMemo(() => saved?.error ? 'Not saved on this device' : saved?.at ? 'Saved on this device' : '', [saved]);
+  const savedText = useMemo(() => {
+    if (cloud.user && cloud.at && !cloud.error) return 'Saved to your account';
+    if (saved?.error) return 'Not saved on this device';
+    return saved?.at ? 'Saved on this device' : '';
+  }, [saved, cloud]);
+  const savedTitle = cloud.error ? `Couldn't save to your account: ${cloud.error}` : saved?.error || '';
+  const missing = T.missingMedia(project, id => !!filesRef.current[id]);
 
   return (
     <div className="te-root">
@@ -240,11 +309,14 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
         <button className="te-icon" onClick={onBack} aria-label="Back"><ChevronLeft size={18} /></button>
         <input className="te-name" value={project.name} maxLength={80} aria-label="Project name"
           onChange={e => commit(p => ({ ...p, name: e.target.value }), 'name')} />
-        <span className={`te-saved ${saved?.error ? 'bad' : ''}`} title={saved?.error || ''}>{savedText && <><Save size={12} /> {savedText}</>}</span>
+        <span className={`te-saved ${saved?.error || cloud.error ? 'bad' : ''}`} title={savedTitle}>
+          {savedText && <>{savedText === 'Saved to your account' ? <Cloud size={12} /> : <Save size={12} />} {savedText}</>}
+        </span>
         <div className="te-top-actions">
+          {cloud.user && <button className="te-icon" onClick={openLibrary} aria-label="Your saved edits" title="Your saved edits"><FolderOpen size={17} /></button>}
           <button className="te-icon" disabled={!canUndo} onClick={() => dispatch({ type: 'undo' })} aria-label="Undo" title="Undo (Ctrl+Z)"><Undo2 size={17} /></button>
           <button className="te-icon" disabled={!canRedo} onClick={() => dispatch({ type: 'redo' })} aria-label="Redo" title="Redo (Ctrl+Shift+Z)"><Redo2 size={17} /></button>
-          <button className="te-export" disabled={!!problems.length || !!busy} title={problems[0] || 'Export MP4'} onClick={() => setExp({ stage: 'choose' })}>
+          <button className="te-export" disabled={!!problems.length || !!busy || !!missing.length} title={problems[0] || (missing.length ? 'Add the missing clips first' : 'Export MP4')} onClick={() => setExp({ stage: 'choose' })}>
             <Download size={15} /> Export
           </button>
         </div>
@@ -252,9 +324,16 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
 
       {resume && (
         <div className="te-banner">
-          <span>You have an unfinished edit here: <b>{resume.project.name}</b>, saved {new Date(resume.savedAt).toLocaleString()}.</span>
-          <button className="te-btn" onClick={resumeSaved}>Open it</button>
+          <span>You have an unfinished edit{resume.fromAccount ? ' in your account' : ' here'}: <b>{resume.project.name}</b>, saved {new Date(resume.savedAt).toLocaleString()}.</span>
+          <button className="te-btn" onClick={resumeSaved} disabled={!!busy}>Open it</button>
           <button className="te-btn" onClick={() => { dropProject(slot).catch(() => {}); setResume(null); }}>Start fresh</button>
+        </div>
+      )}
+
+      {!resume && missing.length > 0 && (
+        <div className="te-banner">
+          <span><AlertTriangle size={14} /> {missing.length} file{missing.length > 1 ? 's' : ''} for this edit {missing.length > 1 ? 'aren\'t' : 'isn\'t'} on this device: {missing.slice(0, 3).map(m => m.name).join(', ')}{missing.length > 3 ? '…' : ''}. Add {missing.length > 1 ? 'them' : 'it'} again and {missing.length > 1 ? 'they' : 'it'} will go back into place.</span>
+          <button className="te-btn" onClick={() => openImport(missing.every(m => m.kind === 'audio') ? 'audio' : 'video')}>Add files</button>
         </div>
       )}
 
@@ -325,6 +404,31 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
               <p className="te-muted">Fast quality and shorter edits use less memory, which helps on phones.</p>
               <div className="te-actions"><button className="te-btn" onClick={() => setExp({ stage: 'choose' })}>Try again</button></div>
             </>}
+          </div>
+        </div>
+      )}
+
+      {library && (
+        <div className="te-modal" role="dialog" aria-modal="true" aria-label="Your saved edits">
+          <div className="te-sheet">
+            <button className="te-icon te-close" onClick={() => setLibrary(null)} aria-label="Close"><X size={16} /></button>
+            <h3>Your saved edits</h3>
+            <p className="te-muted">Saved to your Glad To Build account. The video files stay on the device you added them on.</p>
+            {!library.list && <p className="te-muted"><RefreshCw size={14} className="spin" /> Loading…</p>}
+            {library.error && <p className="te-muted">Couldn't load your edits: {library.error}</p>}
+            {library.list && !library.list.length && !library.error && <p className="te-muted">Nothing saved to your account yet.</p>}
+            {library.list?.length > 0 && (
+              <ul className="te-library">
+                {library.list.map(row => (
+                  <li key={row.slot}>
+                    <button className="te-btn" onClick={() => openFromAccount(row)} disabled={row.slot === cloudSlot}>
+                      <b>{row.name}</b>
+                      <span className="te-muted">{row.slot.startsWith('job:') ? 'Factory reel · ' : ''}{new Date(row.savedAt).toLocaleString()}{row.slot === cloudSlot ? ' · open now' : ''}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
       )}

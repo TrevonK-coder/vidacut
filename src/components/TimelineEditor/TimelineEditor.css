@@ -124,3 +124,8 @@
   .te-saved { display: none; }
   .te-busy { bottom: auto; top: 60px; }
 }
+
+/* Your saved edits */
+.te-library { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; max-height: 50vh; overflow-y: auto; }
+.te-library .te-btn { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; }
+.te-library .te-btn:disabled { opacity: .55; }
