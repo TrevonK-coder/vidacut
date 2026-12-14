@@ -48,6 +48,19 @@ export async function fetchJob(id) {
   return data;
 }
 
+// Factory jobs this account can read (the database's rules decide which), newest first.
+// Used by the Script Room to start a skeleton from a job's hook, script, caption and shot list.
+export async function listJobs() {
+  const sb = await studio();
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) throw new Error('Sign in to Glad To Build to see your factory jobs.');
+  const { data, error } = await sb.from('factory_jobs')
+    .select('id,title,page,format,status,brief,higgsfield,updated_at')
+    .order('updated_at', { ascending: false, nullsFirst: false }).limit(20);
+  if (error) throw new Error('Could not read factory jobs: ' + error.message);
+  return data || [];
+}
+
 const fileName = (a, i) => {
   const base = String(a.path || '').split('/').pop() || `clip-${i + 1}.mp4`;
   return /^\d{2}-/.test(base) ? base : `${String(i + 1).padStart(2, '0')}-${base}`;

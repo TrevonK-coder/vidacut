@@ -1,10 +1,11 @@
 import React, { useState, useRef } from 'react';
 import {
-    FileText, Film, List, ChevronLeft, Plus, Trash2, Download,
+    FileText, Film, List, ChevronLeft, Plus, Trash2, Download, Clapperboard,
     Sparkles, Loader, Lock, Upload, X, Mic, MicOff, Image as ImageIcon
 } from 'lucide-react';
 import { usePlan } from '../../context/PlanContext';
 import { geminiRefine, generateStoryboardImage, fileToBase64, parseAIScript } from '../../lib/ai/geminiRefine';
+import FactorySkeleton from './FactorySkeleton';
 import './ScriptBrief.css';
 
 // ─── Shared: AI Refine Button ─ ────────────────────────────────────────────────
@@ -199,8 +200,10 @@ const SCRIPT_HINTS = [
     'What is the call-to-action or final line?',
 ];
 
-function ScriptEditor() {
-    const [scenes, setScenes] = useState([{ id: 1, scene: '1', voiceover: '', action: '' }]);
+const FIRST_SCENE = [{ id: 1, scene: '1', voiceover: '', action: '' }];
+const FIRST_SHOT = [{ id: 1, scene: '1', description: '', angle: 'Wide', duration: '', notes: '', image: null, imageLoading: false }];
+
+function ScriptEditor({ scenes, setScenes }) {
     const { plan, setProjectScript } = usePlan();
 
     // Generate-from-brief state
@@ -442,8 +445,7 @@ const SHOT_HINTS = [
 
 const ANGLES = ['Wide', 'Medium', 'Close-Up', 'Extreme Close-Up', 'Over-the-Shoulder', 'POV', 'Low Angle', 'High Angle', 'Drone / Aerial'];
 
-function ShotList() {
-    const [shots, setShots] = useState([{ id: 1, scene: '1', description: '', angle: 'Wide', duration: '', notes: '', image: null, imageLoading: false }]);
+function ShotList({ shots, setShots }) {
     const { plan } = usePlan();
 
     const addShot = () => setShots(p => [...p, { id: Date.now(), scene: '', description: '', angle: 'Wide', duration: '', notes: '', image: null, imageLoading: false }]);
@@ -540,14 +542,26 @@ function ShotList() {
 // ─── Main ──────────────────────────────────────────────────────────────────────
 
 const TABS = [
+    { id: 'factory', label: 'Factory skeleton', icon: Clapperboard },
     { id: 'script', label: 'Script', icon: FileText },
     { id: 'treatment', label: 'Treatment', icon: Film },
     { id: 'shotlist', label: 'Shot List', icon: List },
 ];
 
-export default function ScriptBrief({ onBack }) {
-    const [activeTab, setActiveTab] = useState('script');
-    const { plan } = usePlan();
+export default function ScriptBrief({ onBack, onUseInEdit }) {
+    const [activeTab, setActiveTab] = useState('factory');
+    const { plan, setProjectScript } = usePlan();
+    // Kept here so switching tabs never loses work, and the factory skeleton can fill both.
+    const [scenes, setScenes] = useState(FIRST_SCENE);
+    const [shots, setShots] = useState(FIRST_SHOT);
+
+    const sendScenes = (rows) => {
+        if (!rows.length) return;
+        setScenes(rows);
+        setProjectScript(rows.map(s => `Scene ${s.scene}:\nVO: ${s.voiceover}\nAction: ${s.action}`).join('\n\n'));
+        setActiveTab('script');
+    };
+    const sendShots = (rows) => { if (rows.length) { setShots(rows); setActiveTab('shotlist'); } };
 
     return (
         <div className="sb-container">
@@ -557,7 +571,7 @@ export default function ScriptBrief({ onBack }) {
             </div>
             <div className="sb-head">
                 <h2>Script <span className="gradient-text">&</span> Brief</h2>
-                <p className="text-muted">From rough idea to industry-standard script — with AI storyboard export.</p>
+                <p className="text-muted">Start with the factory skeleton, then shape the script, treatment and shot list from it.</p>
             </div>
             <div className="sb-tabs">
                 {TABS.map(t => {
@@ -570,9 +584,10 @@ export default function ScriptBrief({ onBack }) {
                 })}
             </div>
             <div className="sb-panel glass-panel">
-                {activeTab === 'script' && <ScriptEditor />}
+                {activeTab === 'factory' && <FactorySkeleton onToScript={sendScenes} onToShots={sendShots} onUseInEdit={onUseInEdit} />}
+                {activeTab === 'script' && <ScriptEditor scenes={scenes} setScenes={setScenes} />}
                 {activeTab === 'treatment' && <CreativeTreatment />}
-                {activeTab === 'shotlist' && <ShotList />}
+                {activeTab === 'shotlist' && <ShotList shots={shots} setShots={setShots} />}
             </div>
         </div>
     );

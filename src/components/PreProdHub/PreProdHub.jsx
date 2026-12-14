@@ -7,9 +7,9 @@ const sections = [
         id: 'script-brief',
         icon: FileText,
         title: 'Script & Brief',
-        subtitle: 'Story Docs',
-        description: 'Build out your full production script, define the creative vision with a treatment, and map every shot in detail.',
-        tags: ['Script', 'Creative Treatment', 'Shot List'],
+        subtitle: 'Script Room',
+        description: 'Generate a Content Factory skeleton from one line: hook, beat timeline, Higgsfield shot list with a credit estimate, and caption. Then shape the script, treatment and shot list from it.',
+        tags: ['Factory Skeleton', 'Script', 'Creative Treatment', 'Shot List'],
         gradient: 'gradient-purple',
     },
     {

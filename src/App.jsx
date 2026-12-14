@@ -72,9 +72,12 @@ function StartModal({ onChoose }) {
 }
 
 // ─── Main App ─────────────────────────────────────────────────────────────────
+// ?brief=… (from the GTB intranet or another Glad To Build site) opens the Script Room with that brief.
+const openScriptRoom = () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('brief');
+
 function AppInner() {
-  const [activeMode, setActiveMode] = useState('editor');
-  const [preProdSection, setPreProdSection] = useState(null);
+  const [activeMode, setActiveMode] = useState(() => (openScriptRoom() ? 'preproduction' : 'editor'));
+  const [preProdSection, setPreProdSection] = useState(() => (openScriptRoom() ? 'script-brief' : null));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gtbHubOpen, setGtbHubOpen] = useState(false);
 
@@ -376,7 +379,16 @@ function AppInner() {
         {activeMode === 'preproduction' && (
           <>
             {!preProdSection && <PreProdHub onSelect={setPreProdSection} />}
-            {preProdSection === 'script-brief' && <ScriptBrief onBack={() => setPreProdSection(null)} />}
+            {preProdSection === 'script-brief' && (
+              <ScriptBrief
+                onBack={() => setPreProdSection(null)}
+                onUseInEdit={({ brief: words, kitId: kit, lengthS }) => {
+                  // The skeleton's words and look go straight into the AI edit; add the clips and render.
+                  setBrief(words); setKitId(kit); setFormatId('9:16'); setLength(lengthS);
+                  setActiveMode('editor'); setEditorMode('ai'); setCurrentStep(1);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }} />
+            )}
             {preProdSection === 'visual-logistics' && <VisualLogistics onBack={() => setPreProdSection(null)} />}
           </>
         )}
