@@ -91,3 +91,30 @@ export function kitForJob(job) {
   if (/food|lifestyle|travel|guesswhere/.test(t)) return 'lifestyle';
   return 'punchy';
 }
+
+// ---- Sending the finished cut back to the job ----
+export const CUT_MAX_BYTES = 50 * 1024 * 1024; // the 'factory-cuts' bucket's cap; bigger finals go by transfer link
+export const isHttps = (u) => /^https:\/\/[^\s<>"']{4,600}$/.test(String(u || '').trim());
+
+// Uploads the render to the private 'factory-cuts' bucket under the job's folder. Only the assigned editor
+// of a job that is in edit may upload there (storage policy). Returns the address the job stores.
+export async function uploadCut(job, blob) {
+  if (blob.size > CUT_MAX_BYTES) throw new Error('This cut is over 50 MB. Send it with SwissTransfer, WeTransfer or Drive and paste the link.');
+  const sb = await studio();
+  const path = `${job.id}/cut-${new Date().toISOString().replace(/[:.]/g, '-')}.mp4`;
+  const { error } = await sb.storage.from('factory-cuts').upload(path, blob, { contentType: 'video/mp4', upsert: false });
+  if (error) throw new Error(/bucket not found/i.test(error.message) ? 'Sending from Vidacut is not switched on yet. Use a transfer link for now.' : 'Upload failed: ' + error.message);
+  return `${SUPABASE_URL}/storage/v1/object/authenticated/factory-cuts/${path}`;
+}
+
+// Marks the job "Cut sent" with the cut's address (stored file or transfer link). The database checks
+// that this editor owns the job and that it is in edit.
+export async function submitCut(job, cutUrl, note) {
+  const sb = await studio();
+  const { data, error } = await sb.from('factory_jobs')
+    .update({ status: 'submitted', cut_url: cutUrl, editor_note: String(note || '').trim().slice(0, 500) || null })
+    .eq('id', job.id).select('id,status').maybeSingle();
+  if (error) throw new Error(error.message.replace(/^.*?:\s*/, ''));
+  if (!data) throw new Error('Could not update this reel. Is it still yours and in edit?');
+  return data;
+}

@@ -11,6 +11,7 @@ import VisualLogistics from './components/VisualLogistics/VisualLogistics';
 import SettingsPanel from './components/SettingsPanel/SettingsPanel';
 import GTBHub from './components/GTBHub/GTBHub';
 import StudioJob from './components/StudioJob/StudioJob';
+import SendCut from './components/StudioJob/SendCut';
 import { readJobLink, STUDIO } from './lib/studio/studio';
 import { PlanProvider } from './context/PlanContext';
 import { getKit, getFormat, QUALITIES } from './lib/autoedit/kits';
@@ -80,6 +81,7 @@ function AppInner() {
   // A factory reel opened from TrendSync (?job=…&mode=…), and the job once it is loaded.
   const [jobLink, setJobLink] = useState(() => readJobLink());
   const [studioJob, setStudioJob] = useState(null);
+  const [manualCut, setManualCut] = useState(null); // export from the manual editor, offered to the job
 
   // AI wizard state
   const [currentStep, setCurrentStep] = useState(1);
@@ -199,10 +201,16 @@ function AppInner() {
   // Manual editor: full-screen
   if (activeMode === 'editor' && editorMode === 'manual') {
     return (
-      <VideoEditor
-        onBack={() => setEditorMode(null)}
-        initialFiles={videos}
-      />
+      <>
+        <VideoEditor
+          onBack={() => setEditorMode(null)}
+          initialFiles={videos}
+          onExported={studioJob ? setManualCut : undefined}
+        />
+        {studioJob && manualCut && (
+          <div className="sj-overlay"><SendCut job={studioJob} videoUrl={manualCut} onClose={() => setManualCut(null)} /></div>
+        )}
+      </>
     );
   }
 
@@ -250,7 +258,7 @@ function AppInner() {
         {studioJob && activeMode === 'editor' && (
           <div className="studio-banner" role="note">
             <b>Factory reel:</b> {studioJob.title} · {studioJob.page}
-            <span className="text-muted">When it is done, download the MP4 and send it to Trev from TrendSync.</span>
+            <span className="text-muted">When it is rendered, send it to Trev from here.</span>
             <a href={STUDIO}>Back to TrendSync</a>
           </div>
         )}
@@ -334,6 +342,7 @@ function AppInner() {
                           }}>✂️ Refine in Editor</button>
                           <button className="btn-primary" onClick={handleDownload}>⬇ Download MP4</button>
                         </div>
+                        {studioJob && <SendCut job={studioJob} videoUrl={outputVideoUrl} />}
                       </div>
                     )}
                   </div>
