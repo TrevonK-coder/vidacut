@@ -1,0 +1,5 @@
+.acct { display: flex; align-items: center; gap: 4px; }
+.acct-link, .acct-me { display: inline-flex; align-items: center; gap: 5px; padding: 6px 9px; border-radius: 999px; font-size: 0.78rem; color: var(--text-secondary); text-decoration: none; border: 1px solid var(--border-color); white-space: nowrap; }
+.acct-link:hover { color: var(--text-primary); background: var(--bg-surface-hover); }
+.acct-me { color: var(--text-primary); background: rgba(99,102,241,0.14); border-color: rgba(99,102,241,0.35); max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 700px) { .acct-link span { display: none; } .acct-me span { max-width: 80px; overflow: hidden; text-overflow: ellipsis; } }
