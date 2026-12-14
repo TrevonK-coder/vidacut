@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Settings, Sparkles, Scissors, ChevronRight } from 'lucide-react';
 import MediaSelector from './components/MediaSelector/MediaSelector';
-import PromptBox from './components/PromptBox/PromptBox';
+import { BriefStep, PlanStep } from './components/AutoEdit/AutoEdit';
 import AILoading from './components/AILoading/AILoading';
 import EditorPanel from './components/EditorPanel/EditorPanel';
 import VideoEditor from './components/VideoEditor/VideoEditor';
@@ -11,8 +11,11 @@ import VisualLogistics from './components/VisualLogistics/VisualLogistics';
 import SettingsPanel from './components/SettingsPanel/SettingsPanel';
 import GTBHub from './components/GTBHub/GTBHub';
 import { PlanProvider } from './context/PlanContext';
-import { processVideos } from './lib/ffmpeg/videoProcessor';
-import { detectBeats } from './lib/audio/beatDetector';
+import { getKit, getFormat, QUALITIES } from './lib/autoedit/kits';
+import { inspectClip, findBeats } from './lib/autoedit/media';
+import { makePlan } from './lib/autoedit/planner';
+import { renderPlan } from './lib/autoedit/renderer';
+import { DEFAULT_SETTINGS } from './lib/editing/effectsProcessor';
 import { driver } from 'driver.js';
 import 'driver.js/dist/driver.css';
 import './index.css';
@@ -33,11 +36,11 @@ function StartModal({ onChoose }) {
             <div className="start-card-icon"><Sparkles size={32} /></div>
             <div>
               <h3>✨ AI Assisted</h3>
-              <p>Upload clips, write a prompt — AI edits, arranges, and syncs your video automatically.</p>
+              <p>Upload clips and say what the video is for. AI writes the hook and captions, picks the order, cuts on the beat and styles it.</p>
               <ul>
-                <li>🎵 Beat-synced cuts</li>
-                <li>🎨 Smart color grading</li>
-                <li>⚡ One-click generation</li>
+                <li>✍️ Hook, captions and end card written for you</li>
+                <li>🎵 Cuts land on the music's beats</li>
+                <li>🎨 Pro style kits: fonts, colour, pacing</li>
               </ul>
             </div>
             <span className="start-card-cta">Start with AI <ChevronRight size={16} /></span>
@@ -77,7 +80,14 @@ function AppInner() {
   const [currentStep, setCurrentStep] = useState(1);
   const [videos, setVideos] = useState([]);
   const [audio, setAudio] = useState(null);
-  const [prompt, setPrompt] = useState('');
+  const [brief, setBrief] = useState('');
+  const [kitId, setKitId] = useState('punchy');
+  const [formatId, setFormatId] = useState('9:16');
+  const [length, setLength] = useState(20);
+  const [quality, setQuality] = useState(() => (window.matchMedia?.('(max-width: 700px)').matches ? 'fast' : 'hd'));
+  const [plan, setPlan] = useState(null);
+  const [planVersion, setPlanVersion] = useState(0);
+  const [planning, setPlanning] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [renderProgress, setRenderProgress] = useState(0);
   const [loadingStatus, setLoadingStatus] = useState('Initializing...');
@@ -119,25 +129,41 @@ function AppInner() {
     if (mode === 'editor') setEditorMode(null); // re-show choice modal
   };
 
-  const handleGenerate = async () => {
-    setCurrentStep(3);
+  const handlePlan = async () => {
+    setPlanning(true);
+    setError(null);
+    try {
+      const clips = [];
+      for (const f of videos) clips.push(await inspectClip(f));
+      const music = audio ? await findBeats(audio) : null;
+      const p = await makePlan({ brief, kit: getKit(kitId), clips, music, length });
+      setPlan(p);
+      setPlanVersion(v => v + 1);
+      setCurrentStep(3);
+    } catch (err) {
+      setError(err.message || 'Could not plan this edit.');
+    } finally {
+      setPlanning(false);
+    }
+  };
+
+  const handleGenerate = async (usePlan = plan) => {
+    if (!usePlan) return;
+    setCurrentStep(4);
     setIsGenerating(true);
     setRenderProgress(0);
+    if (outputVideoUrl) URL.revokeObjectURL(outputVideoUrl);
     setOutputVideoUrl(null);
     setError(null);
     try {
-      let beatDurations = null;
-      if (audio) {
-        setLoadingStatus('Analyzing audio beats...');
-        beatDurations = await detectBeats(audio);
-      }
-      setLoadingStatus('Initializing video processor...');
-      const url = await processVideos(
-        videos, audio, beatDurations,
-        (p) => setRenderProgress(p),
-        (m) => setLoadingStatus(m),
-        editorSettings,
-      );
+      // Effects-panel changes override the kit's grade on a re-render; untouched panel keeps the kit look.
+      const touched = editorSettings?.settings && JSON.stringify(editorSettings.settings) !== JSON.stringify(DEFAULT_SETTINGS);
+      const url = await renderPlan({
+        plan: usePlan, kit: getKit(kitId), format: getFormat(formatId),
+        scale: (QUALITIES.find(q => q.id === quality) || QUALITIES[0]).scale,
+        files: videos, music: audio, grade: touched ? editorSettings.settings : null,
+        onProgress: setRenderProgress, onStatus: setLoadingStatus,
+      });
       setOutputVideoUrl(url);
     } catch (err) {
       setError(err.message || 'An unknown error occurred during rendering.');
@@ -206,9 +232,11 @@ function AppInner() {
           <div className="step-indicator">
             <div className={`step ${currentStep >= 1 ? 'active' : ''}`}>1. Media</div>
             <div className="step-divider" />
-            <div className={`step ${currentStep >= 2 ? 'active' : ''}`}>2. Prompt</div>
+            <div className={`step ${currentStep >= 2 ? 'active' : ''}`}>2. Brief</div>
             <div className="step-divider" />
-            <div className={`step ${currentStep >= 3 ? 'active' : ''}`}>3. Render</div>
+            <div className={`step ${currentStep >= 3 ? 'active' : ''}`}>3. Plan</div>
+            <div className="step-divider" />
+            <div className={`step ${currentStep >= 4 ? 'active' : ''}`}>4. Render</div>
           </div>
         )}
       </header>
@@ -236,21 +264,27 @@ function AppInner() {
                     <div className="btn-group mt-l">
                       <button className="btn-secondary" onClick={() => setEditorMode(null)}>← Back</button>
                       <button className="btn-primary" onClick={() => setCurrentStep(2)} disabled={videos.length === 0}>
-                        Continue to Prompt
+                        Continue
                       </button>
                     </div>
                   </div>
                 )}
                 {currentStep === 2 && (
                   <div className="wizard-step glass-panel">
-                    <PromptBox prompt={prompt} setPrompt={setPrompt} />
-                    <div className="btn-group mt-l">
-                      <button className="btn-secondary" onClick={() => setCurrentStep(1)}>Back</button>
-                      <button className="btn-primary" onClick={handleGenerate} disabled={!prompt.trim()}>✨ Generate Video</button>
-                    </div>
+                    <BriefStep brief={brief} setBrief={setBrief} kitId={kitId} setKitId={setKitId}
+                      formatId={formatId} setFormatId={setFormatId} length={length} setLength={setLength}
+                      quality={quality} setQuality={setQuality} planning={planning}
+                      onBack={() => setCurrentStep(1)} onPlan={handlePlan} />
+                    {error && <p className="error-detail mt-md" role="alert">{error}</p>}
                   </div>
                 )}
-                {currentStep === 3 && (
+                {currentStep === 3 && plan && (
+                  <div className="wizard-step glass-panel">
+                    <PlanStep key={planVersion} plan={plan} setPlan={setPlan} kitId={kitId} hasMusic={!!audio}
+                      planning={planning} onBack={() => setCurrentStep(2)} onReplan={handlePlan} onRender={handleGenerate} />
+                  </div>
+                )}
+                {currentStep === 4 && (
                   <div className="wizard-step glass-panel">
                     {isGenerating && <AILoading isGenerating={isGenerating} renderProgress={renderProgress} statusText={loadingStatus} />}
                     {!isGenerating && error && (
@@ -258,6 +292,7 @@ function AppInner() {
                         <h2 className="error-title">Render Failed</h2>
                         <p className="text-muted mt-md mb-l error-detail">{error}</p>
                         <div className="btn-group justify-center">
+                          <button className="btn-secondary" onClick={() => setCurrentStep(3)}>Back to plan</button>
                           <button className="btn-secondary" onClick={handleStartOver}>Start Over</button>
                         </div>
                       </div>
@@ -270,7 +305,8 @@ function AppInner() {
                         <EditorPanel videoUrl={outputVideoUrl} onSettingsChange={setEditorSettings} />
                         <div className="btn-group justify-center mt-l">
                           <button className="btn-secondary" onClick={handleStartOver}>Start Over</button>
-                          <button className="btn-secondary" onClick={handleGenerate}>🔄 Re-Render with Effects</button>
+                          <button className="btn-secondary" onClick={() => setCurrentStep(3)}>✏️ Change words</button>
+                          <button className="btn-secondary" onClick={() => handleGenerate()}>🔄 Re-Render with Effects</button>
                           <button className="btn-secondary" onClick={() => {
                             setVideos([{ name: 'AI_Generated_Cut.mp4', url: outputVideoUrl }]);
                             setEditorMode('manual');

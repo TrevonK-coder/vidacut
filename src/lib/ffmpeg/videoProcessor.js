@@ -1,28 +1,17 @@
-import { FFmpeg } from '@ffmpeg/ffmpeg';
-import { fetchFile, toBlobURL } from '@ffmpeg/util';
-
-let ffmpeg = null;
+import { fetchFile } from '@ffmpeg/util';
+import { getFFmpeg } from './core';
 
 /**
- * Load FFmpeg WASM core lazily (singleton).
+ * Load FFmpeg WASM core lazily (shared singleton), forwarding its log lines.
  */
+let logHooked = null;
 async function loadFFmpeg(onLog) {
-    if (ffmpeg && ffmpeg.loaded) return ffmpeg;
-
-    ffmpeg = new FFmpeg();
-
-    if (onLog) {
-        ffmpeg.on('log', ({ message }) => onLog(message));
+    const ff = await getFFmpeg();
+    if (onLog && logHooked !== onLog) {
+        ff.on('log', ({ message }) => onLog(message));
+        logHooked = onLog;
     }
-
-    const baseURL = 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm';
-
-    await ffmpeg.load({
-        coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, 'text/javascript'),
-        wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, 'application/wasm'),
-    });
-
-    return ffmpeg;
+    return ff;
 }
 
 /**
