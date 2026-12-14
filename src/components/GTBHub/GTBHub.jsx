@@ -23,7 +23,7 @@ export default function GTBHub({ open, onClose }) {
                 <div className="gtb-topbar">
                     <div className="gtb-brand">
                         <img
-                            src="/partner-logo.png"
+                            src={`${import.meta.env.BASE_URL}partner-logo.png`}
                             alt="GTB Logo"
                             className="gtb-brand-logo"
                             onError={e => { e.currentTarget.style.display = 'none'; }}
