@@ -109,7 +109,7 @@ export default function FactorySkeleton({ sk, setSk, brief, setBrief, onToScript
         try {
             const next = await generateSkeleton(brief, sk, ac.signal);
             setSk(next);
-            flash(next.source === 'ai' ? 'Skeleton written. Check the hook and shots, then hand it on.' : "The AI couldn't be reached, so this skeleton comes straight from your brief.", next.source === 'ai' ? 'ok' : 'warn');
+            flash("Skeleton built from your brief. To have the factory's AI write it, use the factory path above.");
         } catch (e) { if (e.name !== 'AbortError') flash(e.message, 'warn'); }
         finally { setBusy(false); }
     };
@@ -200,7 +200,7 @@ export default function FactorySkeleton({ sk, setSk, brief, setBrief, onToScript
                 <div className="fs-brief-actions">
                     <button className="btn-ai-refine" onClick={generate} disabled={busy || !brief.trim()}>
                         {busy ? <Loader size={14} className="spin-slow" /> : <Sparkles size={14} />}
-                        {busy ? 'Writing the skeleton…' : 'Generate skeleton'}
+                        {busy ? 'Building the skeleton…' : 'Build skeleton from brief'}
                     </button>
                     <button className="fs-chip" onClick={() => { if (confirm('Start a blank skeleton? The current one is replaced.')) setSk(emptySkeleton(sk.kitId)); }}>
                         <RefreshCw size={13} /> Start blank

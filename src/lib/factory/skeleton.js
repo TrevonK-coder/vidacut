@@ -12,7 +12,6 @@ import { getKit } from '../autoedit/kits';
 
 export const SCHEMA_VERSION = 1;
 const STORE_KEY = 'vc_factory_skeleton';
-const AI_URL = 'https://text.pollinations.ai/';
 
 export const FORMATS = [
   { id: 'reel', label: 'Reel' },
@@ -258,28 +257,25 @@ export function plainSkeleton(brief, sk) {
   return { ...sk, hook, beats: retime(beats, sk.lengthS), shots: [shot], source: 'plain' };
 }
 
-export async function generateSkeleton(brief, sk, signal) {
-  const kit = getKit(sk.kitId);
+// The free text service this used to call now refuses these prompts, so the one-press skeleton is built straight
+// from the brief. The factory path in Script & Brief asks the Content Factory (Claude or Avoni) for the AI version.
+export async function generateSkeleton(brief, sk) {
   const text = clean(brief, 1500);
   if (!text) throw new Error('Write a line or two about the video first.');
-  try {
-    const res = await fetch(AI_URL, {
-      method: 'POST', signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'openai', temperature: 0.6, max_tokens: 1400, messages: [
-        { role: 'system', content: systemPrompt(kit, sk) },
-        { role: 'user', content: `Brief: ${text}${sk.page ? `\nPage: ${sk.page}` : ''}${sk.promptStyle ? `\nPage look for shots: ${sk.promptStyle}` : ''}${sk.notes ? `\nNotes: ${clean(sk.notes, 500)}` : ''}` },
-      ] }),
-    });
-    if (!res.ok) throw new Error(`AI ${res.status}`);
-    const out = await res.text();
-    const raw = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
-    return normalize(raw, sk);
-  } catch (e) {
-    if (e?.name === 'AbortError') throw e;
-    return plainSkeleton(text, sk);
-  }
+  return plainSkeleton(text, sk);
 }
+
+// What the factory gets when it writes a whole skeleton (the factory path's script step): its rules and the brief.
+export function skeletonRequest(brief, sk) {
+  const kit = getKit(sk.kitId);
+  return {
+    instructions: systemPrompt(kit, sk),
+    prompt: `Brief: ${clean(brief, 1500)}${sk.page ? `\nPage: ${sk.page}` : ''}${sk.promptStyle ? `\nPage look for shots: ${sk.promptStyle}` : ''}${sk.notes ? `\nNotes: ${clean(sk.notes, 500)}` : ''}`,
+  };
+}
+
+// The factory's answer to skeletonRequest, made into a skeleton (same checks as before: hook length, models, NOT clause).
+export const fromSkeletonAnswer = (raw, sk) => normalize(raw || {}, sk);
 
 // ─── Hand-offs ────────────────────────────────────────────────────────────────
 
@@ -446,49 +442,47 @@ Reply with JSON only:
 {"title":"...","hook":"...","texts":["..."],"shots":[{"scene":1,"purpose":"hook","subject":"...","setting":"...","lighting":"...","camera":"...","mood":"...","durationS":4,"photoreal":false}],"caption":"..."}`;
 }
 
-export async function skeletonFromScenes(scenes, sk, signal) {
+// What the factory gets to turn the Script tab into a shot list: its rules and the scenes.
+export function scenesRequest(scenes, sk) {
   const kit = getKit(sk.kitId);
-  const plain = plainFromScenes(scenes, sk); // also checks there is something to work with
   const rows = usable(scenes);
+  if (!rows.length) throw new Error('Write at least one scene first.');
   const script = rows.map((r, i) => `Scene ${i + 1}\nVoiceover: ${r.vo || '(none)'}\nAction: ${r.action || '(none)'}`).join('\n\n');
-  try {
-    const res = await fetch(AI_URL, {
-      method: 'POST', signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'openai', temperature: 0.4, max_tokens: 1400, messages: [
-        { role: 'system', content: scenesPrompt(kit, sk, rows.length) },
-        { role: 'user', content: `${script}${sk.page ? `\n\nPage: ${sk.page}` : ''}${sk.promptStyle ? `\nPage look for shots: ${sk.promptStyle}` : ''}` },
-      ] }),
-    });
-    if (!res.ok) throw new Error(`AI ${res.status}`);
-    const out = await res.text();
-    const raw = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
-    const texts = Array.isArray(raw.texts) ? raw.texts : [];
-    const hook = clean(sk.hook) ? plain.hook : (words(raw.hook, Math.min(HOOK_MAX_WORDS, kit.maxWords)) || plain.hook);
-    const beats = plain.beats.map((b, i) => ({ ...b, text: i === 0 ? hook : (words(texts[i], kit.maxWords) || b.text) }));
-    const shots = (Array.isArray(raw.shots) ? raw.shots : [])
-      .filter(x => Number.isInteger(Number(x?.scene)) && Number(x.scene) >= 1 && Number(x.scene) <= rows.length)
-      .slice(0, 6)
-      .map((x, j) => {
-        const n = Number(x.scene);
-        return shotFrom(j, rows[n - 1], n, sk, {
-          purpose: PURPOSES.includes(x.purpose) ? x.purpose : undefined,
-          subject: clean(x.subject, 160), setting: clean(x.setting, 160), lighting: clean(x.lighting, 120),
-          camera: clean(x.camera, 80), mood: clean(x.mood, 80), durationS: x.durationS, photoreal: x.photoreal === true,
-        });
+  return {
+    instructions: scenesPrompt(kit, sk, rows.length),
+    prompt: `${script}${sk.page ? `\n\nPage: ${sk.page}` : ''}${sk.promptStyle ? `\nPage look for shots: ${sk.promptStyle}` : ''}`,
+  };
+}
+
+// The factory's answer to scenesRequest, made into the shot list. Anything missing or out of range is filled
+// from the plain version, so a partial answer still gives a whole skeleton.
+export function fromScenesAnswer(raw, scenes, sk) {
+  const kit = getKit(sk.kitId);
+  const plain = plainFromScenes(scenes, sk);
+  const rows = usable(scenes);
+  raw = raw || {};
+  const texts = Array.isArray(raw.texts) ? raw.texts : [];
+  const hook = clean(sk.hook) ? plain.hook : (words(raw.hook, Math.min(HOOK_MAX_WORDS, kit.maxWords)) || plain.hook);
+  const beats = plain.beats.map((b, i) => ({ ...b, text: i === 0 ? hook : (words(texts[i], kit.maxWords) || b.text) }));
+  const shots = (Array.isArray(raw.shots) ? raw.shots : [])
+    .filter(x => Number.isInteger(Number(x?.scene)) && Number(x.scene) >= 1 && Number(x.scene) <= rows.length)
+    .slice(0, 6)
+    .map((x, j) => {
+      const n = Number(x.scene);
+      return shotFrom(j, rows[n - 1], n, sk, {
+        purpose: PURPOSES.includes(x.purpose) ? x.purpose : undefined,
+        subject: clean(x.subject, 160), setting: clean(x.setting, 160), lighting: clean(x.lighting, 120),
+        camera: clean(x.camera, 80), mood: clean(x.mood, 80), durationS: x.durationS, photoreal: x.photoreal === true,
       });
-    return {
-      ...plain,
-      title: sk.title || clean(raw.title, 120),
-      hook, beats,
-      shots: shots.length ? renumberShots(shots) : plain.shots,
-      caption: sk.caption || clean(raw.caption, 2200),
-      source: 'script-ai',
-    };
-  } catch (e) {
-    if (e?.name === 'AbortError') throw e;
-    return plain;
-  }
+    });
+  return {
+    ...plain,
+    title: sk.title || clean(raw.title, 120),
+    hook, beats,
+    shots: shots.length ? renumberShots(shots) : plain.shots,
+    caption: sk.caption || clean(raw.caption, 2200),
+    source: 'script-ai',
+  };
 }
 
 // The prompts alone, numbered, ready to paste into Higgsfield one by one.
