@@ -4,7 +4,7 @@
 // The URL and publishable key are public by design (they are in TrendSync's page too); no secret lives here.
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://tniprxbgdcixrjoilprx.supabase.co';
 const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_KOM89JSU2hulpautIh4Wjg_yLyDTan_';
-import { gtbAuth } from './gtbAuth.js';
+import { gtbAuth, gtbIdleWatch } from './gtbAuth.js';
 export const FLOOR = 'https://floor.gladtobuild.tech';
 export const STUDIO = 'https://studio.gladtobuild.tech';
 export const HUB = 'https://www.gladtobuild.tech';
@@ -21,7 +21,13 @@ let clientP;
 // Loaded only when a job link is opened, so plain Vidacut stays as light as before.
 export function studio() {
   clientP ||= import('@supabase/supabase-js').then(({ createClient }) =>
-    createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { storageKey: 'vidacut-studio-auth', persistSession: true, autoRefreshToken: true, ...gtbAuth() } }));
+    createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { storageKey: 'vidacut-studio-auth', persistSession: true, autoRefreshToken: true, ...gtbAuth() } }))
+    .then(async (sb) => {
+      // Signed out after 30 minutes without use of any Glad To Build site (gtbAuth.js). No page reload here,
+      // so an open edit is never thrown away; the editor just signs in again to send or fetch.
+      await gtbIdleWatch(sb).ready;
+      return sb;
+    });
   return clientP;
 }
 
@@ -38,7 +44,7 @@ export async function signIn(email, password) {
   return data.session;
 }
 
-export async function signOut() { const sb = await studio(); await sb.auth.signOut(); }
+export async function signOut() { const sb = await studio(); await sb.auth.signOut({ scope: 'local' }); }
 
 export async function fetchJob(id) {
   const sb = await studio();
