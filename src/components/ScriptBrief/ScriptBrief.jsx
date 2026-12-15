@@ -6,6 +6,7 @@ import {
 import { usePlan } from '../../context/PlanContext';
 import { geminiRefine, generateStoryboardImage, fileToBase64, parseAIScript } from '../../lib/ai/geminiRefine';
 import FactorySkeleton from './FactorySkeleton';
+import { loadSkeleton, saveSkeleton, skeletonFromScenes } from '../../lib/factory/skeleton';
 import './ScriptBrief.css';
 
 // ─── Shared: AI Refine Button ─ ────────────────────────────────────────────────
@@ -203,7 +204,7 @@ const SCRIPT_HINTS = [
 const FIRST_SCENE = [{ id: 1, scene: '1', voiceover: '', action: '' }];
 const FIRST_SHOT = [{ id: 1, scene: '1', description: '', angle: 'Wide', duration: '', notes: '', image: null, imageLoading: false }];
 
-function ScriptEditor({ scenes, setScenes }) {
+function ScriptEditor({ scenes, setScenes, onToFactory }) {
     const { plan, setProjectScript } = usePlan();
 
     // Generate-from-brief state
@@ -213,6 +214,16 @@ function ScriptEditor({ scenes, setScenes }) {
     const recognitionRef = useRef(null);
     const [generating, setGenerating] = useState(false);
     const [genError, setGenError] = useState(null);
+    const [toFactoryBusy, setToFactoryBusy] = useState(false);
+    const [toFactoryError, setToFactoryError] = useState(null);
+    const hasScript = scenes.some(s => s.voiceover?.trim() || s.action?.trim());
+
+    const turnIntoShotList = async () => {
+        setToFactoryError(null); setToFactoryBusy(true);
+        try { await onToFactory?.(scenes); }
+        catch (e) { setToFactoryError(e.message); }
+        finally { setToFactoryBusy(false); }
+    };
 
     const addScene = () => setScenes(p => [...p, { id: Date.now(), scene: String(p.length + 1), voiceover: '', action: '' }]);
     const removeScene = id => setScenes(p => p.filter(s => s.id !== id));
@@ -351,6 +362,20 @@ function ScriptEditor({ scenes, setScenes }) {
                     </div>
                 ))}
             </div>
+
+            {onToFactory && (
+                <div className="to-factory glass-panel">
+                    <div>
+                        <p className="gbp-title"><Clapperboard size={15} /> Ready for the factory?</p>
+                        <p className="gbp-sub text-muted">One press turns these scenes into the factory's shot list: a hook of 8 words or fewer, a beat for each scene, and Higgsfield prompts with a credit estimate. Nothing is generated and no credits are spent.</p>
+                    </div>
+                    <button className="btn-primary" onClick={turnIntoShotList} disabled={toFactoryBusy || !hasScript} title={hasScript ? '' : 'Write at least one scene first'}>
+                        {toFactoryBusy ? <Loader size={16} className="spin-slow" /> : <Clapperboard size={16} />}
+                        {toFactoryBusy ? 'Building the shot list…' : 'Turn into factory shot list'}
+                    </button>
+                    {toFactoryError && <p className="ai-error">{toFactoryError}</p>}
+                </div>
+            )}
 
             <div className="sb-actions">
                 <button className="btn-secondary" onClick={addScene}><Plus size={16} /> Add Scene</button>
@@ -562,6 +587,17 @@ export default function ScriptBrief({ onBack, onUseInEdit }) {
         setActiveTab('script');
     };
     const sendShots = (rows) => { if (rows.length) { setShots(rows); setActiveTab('shotlist'); } };
+    // Script tab -> the factory's shot list. The skeleton tab reads the saved skeleton when it opens.
+    const [factoryNotice, setFactoryNotice] = useState(null);
+    const sendToFactory = async (rows) => {
+        const next = await skeletonFromScenes(rows, loadSkeleton());
+        saveSkeleton(next);
+        const n = next.shots.length;
+        setFactoryNotice(next.source === 'script-ai'
+            ? `Your ${next.beats.length} scenes are now the factory's shot list, with ${n} Higgsfield prompt${n === 1 ? '' : 's'}. Check the hook and shots, then copy it for the factory.`
+            : `The AI couldn't be reached, so the shot list comes straight from your scenes (${n} Higgsfield prompt${n === 1 ? '' : 's'}). Check the hook and shots, then copy it for the factory.`);
+        setActiveTab('factory');
+    };
 
     return (
         <div className="sb-container">
@@ -584,8 +620,8 @@ export default function ScriptBrief({ onBack, onUseInEdit }) {
                 })}
             </div>
             <div className="sb-panel glass-panel">
-                {activeTab === 'factory' && <FactorySkeleton onToScript={sendScenes} onToShots={sendShots} onUseInEdit={onUseInEdit} />}
-                {activeTab === 'script' && <ScriptEditor scenes={scenes} setScenes={setScenes} />}
+                {activeTab === 'factory' && <FactorySkeleton notice={factoryNotice} onNotice={setFactoryNotice} onToScript={sendScenes} onToShots={sendShots} onUseInEdit={onUseInEdit} />}
+                {activeTab === 'script' && <ScriptEditor scenes={scenes} setScenes={setScenes} onToFactory={sendToFactory} />}
                 {activeTab === 'treatment' && <CreativeTreatment />}
                 {activeTab === 'shotlist' && <ShotList shots={shots} setShots={setShots} />}
             </div>

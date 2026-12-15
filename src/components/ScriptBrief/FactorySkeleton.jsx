@@ -8,7 +8,7 @@ import {
     FORMATS, PURPOSES, MODES, MODELS, HOOK_MAX_WORDS, NOT_CLAUSE,
     emptySkeleton, loadSkeleton, saveSkeleton, generateSkeleton, fromJob, checks, totalEstimate,
     estimateShot, newBeat, newShot, renumberShots, retime, wordCount, buildPrompt,
-    toFactory, toMarkdown, toScenes, toShotRows, toEditBrief,
+    toFactory, toMarkdown, toScenes, toShotRows, toEditBrief, toHiggsfieldPrompts,
 } from '../../lib/factory/skeleton';
 import { HUB } from '../../lib/studio/studio';
 
@@ -60,14 +60,16 @@ function JobPicker({ onPick }) {
     );
 }
 
-export default function FactorySkeleton({ onToScript, onToShots, onUseInEdit }) {
+export default function FactorySkeleton({ onToScript, onToShots, onUseInEdit, notice, onNotice }) {
     const [sk, setSk] = useState(() => loadSkeleton());
     const [brief, setBrief] = useState('');
     const [busy, setBusy] = useState(false);
-    const [note, setNote] = useState(null);
+    const [note, setNote] = useState(() => (notice ? { text: notice, tone: 'ok' } : null));
     const abortRef = useRef(null);
 
     useEffect(() => { saveSkeleton(sk); }, [sk]);
+    // A shot list just made from the Script tab: show its message once, then clear it.
+    useEffect(() => { if (notice) onNotice?.(null); }, []); // eslint-disable-line react-hooks/exhaustive-deps
     useEffect(() => {
         // A brief handed over from the GTB intranet or another site: ?brief=… opens here, filled in.
         const q = new URLSearchParams(window.location.search).get('brief');
@@ -116,6 +118,12 @@ export default function FactorySkeleton({ onToScript, onToShots, onUseInEdit }) 
         const json = JSON.stringify(toFactory(sk), null, 2);
         try { await navigator.clipboard.writeText(json); flash('Copied in the factory format. Paste it into the floor item or a handoff note.'); }
         catch { download('skeleton.factory.json', json, 'application/json'); flash('Saved as a file instead (copy was blocked).'); }
+    };
+
+    const copyPrompts = async () => {
+        const text = toHiggsfieldPrompts(sk);
+        try { await navigator.clipboard.writeText(text); flash('Higgsfield prompts copied, one per shot, with model, seconds and estimate.'); }
+        catch { download('higgsfield-prompts.txt', text); flash('Saved as a file instead (copy was blocked).'); }
     };
 
     return (
@@ -224,7 +232,7 @@ export default function FactorySkeleton({ onToScript, onToShots, onUseInEdit }) 
                         <tbody>
                             {sk.shots.map((s, i) => (
                                 <tr key={s.id + i}>
-                                    <td className="mono">{s.id}</td>
+                                    <td className="mono">{s.id}{s.scene ? <small className="fs-scene">scene {s.scene}</small> : null}</td>
                                     <td><select value={s.purpose} onChange={e => updShot(i, 'purpose', e.target.value)}>{PURPOSES.map(p => <option key={p}>{p}</option>)}</select></td>
                                     <td><select value={s.model} onChange={e => updShot(i, 'model', e.target.value)} title={MODELS.find(m => m.id === s.model)?.use}>{MODELS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</select></td>
                                     <td><select value={s.mode} onChange={e => updShot(i, 'mode', e.target.value)}>{MODES.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</select></td>
@@ -276,6 +284,7 @@ export default function FactorySkeleton({ onToScript, onToShots, onUseInEdit }) 
                 <button className="btn-secondary" onClick={() => { onToShots?.(toShotRows(sk)); }}><List size={16} /> Send to Shot List</button>
                 <button className="btn-secondary" onClick={() => download(`${(sk.title || 'skeleton').replace(/[^\w-]+/g, '_').slice(0, 40)}.md`, toMarkdown(sk), 'text/markdown')}><Download size={16} /> Download</button>
                 <button className="btn-secondary" onClick={copyFactory}><Copy size={16} /> Copy for the factory</button>
+                <button className="btn-secondary" onClick={copyPrompts} disabled={!sk.shots.some(s => s.prompt)}><Copy size={16} /> Copy Higgsfield prompts</button>
                 {onUseInEdit && <button className="btn-primary" onClick={() => onUseInEdit({ brief: toEditBrief(sk), kitId: kit.id, lengthS: Math.max(kit.lengthS[0], Math.min(kit.lengthS[1], Number(sk.lengthS) || 20)) })}><Wand2 size={16} /> Edit it with AI</button>}
             </div>
         </div>

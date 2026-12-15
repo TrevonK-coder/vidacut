@@ -353,3 +353,145 @@ export function toEditBrief(sk) {
     sk.caption && `Caption: ${sk.caption}`,
   ].filter(Boolean).join('\n').slice(0, 1200);
 }
+
+// ─── From the Script tab (scenes) ─────────────────────────────────────────────
+
+// The Script tab's scenes ({ scene, voiceover, action }) as the factory's shot list: one beat per scene, a hook of
+// 8 words or fewer, and Higgsfield shots for the scenes the camera can't get. Title, page, caption and the page look
+// already in the skeleton are kept. Nothing is generated and no credits are spent.
+const usable = scenes => (Array.isArray(scenes) ? scenes : [])
+  .map(s => ({ vo: clean(s?.voiceover, 600), action: clean(s?.action, 600) }))
+  .filter(s => s.vo || s.action)
+  .slice(0, 12);
+
+const words = (s, n) => clean(s, 400).replace(/[.!?;:,]+$/, '').split(' ').filter(Boolean).slice(0, n).join(' ');
+const firstClause = s => clean(s, 400).split(/(?<=[.!?])\s+|\s+[–—-]\s+|;\s*/)[0] || '';
+
+// Scenes a camera can film anyway (someone talking to camera, a screen recording) don't need a generated shot.
+// End cards, logos and titles are built in the edit, never generated.
+const FILMABLE = /\b(talking head|to camera|selfie|face ?cam|screen ?(record|cap)|interview|i say|we say|on camera|webcam|green ?screen|end ?card|logo|title card|text on screen|lower third)\b/i;
+const CAMERA = [
+  [/drone|aerial|bird'?s/i, 'slow aerial drift'], [/orbit|360|around the/i, 'slow orbit'], [/close|macro|detail/i, 'slow macro push-in'],
+  [/pov|first.person/i, 'handheld POV walk'], [/reveal|pull back|zoom out/i, 'slow pull-back reveal'], [/track|follow|walk/i, 'smooth tracking shot'],
+];
+const cameraFor = t => (CAMERA.find(([re]) => re.test(t)) || [null, 'slow push-in'])[1];
+const LIGHT = [[/night|neon|midnight|dark/i, 'low practical light, neon glow'], [/sunset|golden/i, 'warm golden-hour light'], [/morning|sunrise/i, 'soft morning light'], [/studio|product/i, 'soft studio key light']];
+const lightFor = t => (LIGHT.find(([re]) => re.test(t)) || [null, 'soft natural light'])[1];
+
+// Beat names: the first scene is the hook and the last the end card, the middle follows the kit's own order.
+function beatNames(n, kit) {
+  if (n === 1) return ['hook'];
+  const mid = kit.timeline.filter(b => b !== 'hook' && b !== 'end');
+  return Array.from({ length: n }, (_, i) => (i === 0 ? 'hook' : i === n - 1 ? 'end' : mid[(i - 1) % Math.max(1, mid.length)] || 'beat'));
+}
+
+function lengthFor(n, kit) {
+  const [lo, hi] = kit.lengthS;
+  return Math.max(lo, Math.min(hi, Math.round(n * 3.5 + 1)));
+}
+
+function shotFrom(i, scene, sceneNo, sk, over = {}) {
+  const t = `${scene.action} ${scene.vo}`;
+  const purpose = over.purpose || (i === 0 && sceneNo === 1 ? 'hook' : 'b-roll');
+  const mode = purpose === 'cover-still' ? 'image' : 't2v';
+  const durationS = Math.min(10, Math.max(3, Math.round(Number(over.durationS) || 4)));
+  const parts = {
+    subject: over.subject || words(firstClause(scene.action || scene.vo), 18),
+    setting: over.setting || '', lighting: over.lighting || lightFor(t),
+    camera: over.camera || cameraFor(t), mood: over.mood || '',
+  };
+  return newShot(i, {
+    purpose, mode, durationS, photoreal: !!over.photoreal, scene: sceneNo,
+    model: pickModel(purpose, `${parts.subject} ${parts.setting}`, mode),
+    prompt: buildPrompt(parts, sk.promptStyle, durationS, mode),
+  });
+}
+
+// Without the AI: straight from the scenes, so the button always gives a shot list.
+export function plainFromScenes(scenes, sk) {
+  const kit = getKit(sk.kitId);
+  const rows = usable(scenes);
+  if (!rows.length) throw new Error('Write at least one scene first.');
+  const names = beatNames(rows.length, kit);
+  const lengthS = lengthFor(rows.length, kit);
+  const hookMax = Math.min(HOOK_MAX_WORDS, kit.maxWords); // the hook is also the first on-screen card
+  const hook = words(firstClause(rows[0].vo || rows[0].action), hookMax);
+  const beats = rows.map((r, i) => newBeat(names[i], {
+    picture: r.action,
+    text: i === 0 ? hook : words(firstClause(r.vo || r.action), kit.maxWords),
+    vo: r.vo,
+  }));
+  const wanted = rows.map((r, i) => ({ r, i })).filter(({ r }) => r.action && !FILMABLE.test(`${r.action} ${r.vo}`)).slice(0, 3);
+  const pick = wanted.length ? wanted : [{ r: rows[0], i: 0 }];
+  const shots = renumberShots(pick.map(({ r, i }, j) => shotFrom(j, r, i + 1, sk)));
+  return { ...sk, lengthS, hook, beats: retime(beats, lengthS), shots, source: 'script-plain' };
+}
+
+function scenesPrompt(kit, sk, n) {
+  return `You turn a finished video script into a pre-production shot list for a short-form content factory. You plan; you never invent facts that are not in the script.
+House style "${kit.name}": ${kit.voice}
+Format: ${sk.formatVariant}, 9:16.
+The script has ${n} scenes, numbered from 1. Keep every scene, in order, as one beat.
+Rules:
+- hook: stops the scroll in 2 seconds, at most ${Math.min(HOOK_MAX_WORDS, kit.maxWords)} words, taken from the script's own opening idea.
+- texts: exactly ${n} strings, the on-screen words for each scene, at most ${kit.maxWords} words each, readable on mute.
+- shots: only for scenes the camera cannot simply film (concept scenes, atmosphere, transitions, a hero moment). 1 to 3 shots. Skip scenes of someone talking to camera, a screen recording, or an end card, logo or title. Each shot: scene (its scene number), purpose (hook|transition|b-roll|hero|cover-still), subject, setting, lighting, camera (one camera move), mood, durationS (3 to 6), photoreal (true or false).
+- Never ask a shot for readable text, logos, brand marks or a real, identifiable person.
+- caption: 1-3 short lines with a clear call to action at the end, no more than 5 hashtags.
+Reply with JSON only:
+{"title":"...","hook":"...","texts":["..."],"shots":[{"scene":1,"purpose":"hook","subject":"...","setting":"...","lighting":"...","camera":"...","mood":"...","durationS":4,"photoreal":false}],"caption":"..."}`;
+}
+
+export async function skeletonFromScenes(scenes, sk, signal) {
+  const kit = getKit(sk.kitId);
+  const plain = plainFromScenes(scenes, sk); // also checks there is something to work with
+  const rows = usable(scenes);
+  const script = rows.map((r, i) => `Scene ${i + 1}\nVoiceover: ${r.vo || '(none)'}\nAction: ${r.action || '(none)'}`).join('\n\n');
+  try {
+    const res = await fetch(AI_URL, {
+      method: 'POST', signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'openai', temperature: 0.4, max_tokens: 1400, messages: [
+        { role: 'system', content: scenesPrompt(kit, sk, rows.length) },
+        { role: 'user', content: `${script}${sk.page ? `\n\nPage: ${sk.page}` : ''}${sk.promptStyle ? `\nPage look for shots: ${sk.promptStyle}` : ''}` },
+      ] }),
+    });
+    if (!res.ok) throw new Error(`AI ${res.status}`);
+    const out = await res.text();
+    const raw = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
+    const texts = Array.isArray(raw.texts) ? raw.texts : [];
+    const hook = words(raw.hook, Math.min(HOOK_MAX_WORDS, kit.maxWords)) || plain.hook;
+    const beats = plain.beats.map((b, i) => ({ ...b, text: i === 0 ? hook : (words(texts[i], kit.maxWords) || b.text) }));
+    const shots = (Array.isArray(raw.shots) ? raw.shots : [])
+      .filter(x => Number.isInteger(Number(x?.scene)) && Number(x.scene) >= 1 && Number(x.scene) <= rows.length)
+      .slice(0, 6)
+      .map((x, j) => {
+        const n = Number(x.scene);
+        return shotFrom(j, rows[n - 1], n, sk, {
+          purpose: PURPOSES.includes(x.purpose) ? x.purpose : undefined,
+          subject: clean(x.subject, 160), setting: clean(x.setting, 160), lighting: clean(x.lighting, 120),
+          camera: clean(x.camera, 80), mood: clean(x.mood, 80), durationS: x.durationS, photoreal: x.photoreal === true,
+        });
+      });
+    return {
+      ...plain,
+      title: sk.title || clean(raw.title, 120),
+      hook, beats,
+      shots: shots.length ? renumberShots(shots) : plain.shots,
+      caption: sk.caption || clean(raw.caption, 2200),
+      source: 'script-ai',
+    };
+  } catch (e) {
+    if (e?.name === 'AbortError') throw e;
+    return plain;
+  }
+}
+
+// The prompts alone, numbered, ready to paste into Higgsfield one by one.
+export function toHiggsfieldPrompts(sk) {
+  return sk.shots.map(s => {
+    const m = getModel(s.model);
+    const len = s.mode === 'image' ? 'still' : `${s.durationS}s`;
+    return `${s.id}${s.scene ? ` (scene ${s.scene})` : ''} · ${s.purpose} · ${m.label} · ${len} · about ${estimateShot(s)} credits\n${s.prompt}`;
+  }).join('\n\n') + `\n\nTotal estimate: ${totalEstimate(sk)} credits. Not approved: nothing generates until Trev approves the shot list.`;
+}

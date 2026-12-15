@@ -948,3 +948,17 @@
   .fs-grid3, .fs-grid2, .fs-checks ul { grid-template-columns: 1fr; }
   .fs-jobs { align-items: flex-start; max-width: none; width: 100%; }
 }
+
+/* Script tab -> factory shot list */
+.to-factory {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px;
+  margin-top: 18px; padding: 16px 18px; border-radius: 14px;
+  border: 1px solid rgba(224, 176, 96, 0.35);
+}
+.to-factory > div { flex: 1 1 320px; min-width: 0; }
+.to-factory .btn-primary { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; }
+.to-factory .ai-error { flex-basis: 100%; margin: 0; }
+.fs-scene { display: block; font-size: 0.68rem; opacity: 0.6; white-space: nowrap; }
+@media (max-width: 640px) {
+  .to-factory .btn-primary { width: 100%; justify-content: center; }
+}
