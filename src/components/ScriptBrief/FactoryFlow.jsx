@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Loader, Sparkles, RefreshCw, ArrowRight, Clock, X, Zap } from 'lucide-react';
 import { STEPS } from '../../lib/factory/flow';
-import { waitText, elapsedText } from '../../lib/factory/queue';
+import { waitText, elapsedText, longWait } from '../../lib/factory/queue';
 
 const lower = id => STEPS.find(s => s.id === id)?.label.toLowerCase() || id;
 
@@ -58,7 +58,7 @@ export default function FactoryFlow({ state, busy, note, hooks, hook, pending, q
             {pending ? (
                 <div className="ff-wait" role="status">
                     <p className="ff-wait-title"><Clock size={14} /> The factory is writing the {lower(pending.step)}</p>
-                    <p className="ff-wait-est">{waitText(queue)}</p>
+                    <p className="ff-wait-est">{longWait(pending.createdAt) ? "This is taking longer than usual, so the factory may not get to it. You can keep waiting, or make it now without AI." : waitText(queue)}</p>
                     <p className="ff-wait-sub text-muted">{elapsedText(pending.createdAt)}. You can keep working or leave this page; it fills in when it's ready.</p>
                     <div className="ff-wait-actions">
                         <button className="fs-chip" onClick={() => onStopWaiting({ andPlain: true })}><Zap size={13} /> Make it now without AI</button>

@@ -710,27 +710,44 @@ export default function ScriptBrief({ onBack, onUseInEdit }) {
         else say('Stopped waiting for the factory.');
     };
 
-    // While a step waits, look for the answer every 15 seconds (and refresh the wait estimate).
+    // While a step waits, look for the answer every 15 seconds (and refresh the wait estimate). A hidden tab doesn't
+    // ask; it looks again as soon as it's shown.
     useEffect(() => {
         if (!pending) return undefined;
         let stopped = false;
+        let signinShown = false;
         const check = async () => {
+            if (stopped || document.hidden) return;
+            let row;
             try {
-                const row = await readRequest(pending.id);
-                if (stopped) return;
-                if (!row) { setPending(null); say('That request is gone from the factory queue.', 'warn'); return; }
-                if (row.status === 'answered') { setPending(null); setQueue(null); fill(row.step, row.answer || {}); return; }
-                if (row.status === 'failed' || row.status === 'cancelled') {
-                    setPending(null); setQueue(null); setOfferPlain(row.step);
-                    say(`The factory couldn't write the ${label(row.step)}${row.note ? `: ${String(row.note).trim().replace(/[.!?]?$/, '.')}` : '.'} You can make it from what's already written instead.`, 'warn');
-                    return;
-                }
-                setQueue(await queueStats(pending.createdAt));
-            } catch { /* signed out or offline for a moment; try again next time */ }
+                row = await readRequest(pending.id);
+            } catch (e) {
+                // Signed out: the request is safe in the queue, but its answer can't be read until they sign in again.
+                if (!stopped && e?.code === 'signin' && !signinShown) { signinShown = true; say("Sign in to Glad To Build again to see the factory's answer. Your request is still in the queue.", 'warn'); }
+                return; // offline for a moment: try again next time
+            }
+            if (stopped) return;
+            if (signinShown) { signinShown = false; setFlowNote(null); }
+            if (!row) { setPending(null); setQueue(null); say('That request is gone from the factory queue.', 'warn'); return; }
+            if (row.status === 'answered') {
+                setPending(null); setQueue(null);
+                try { fill(row.step, row.answer || {}); }
+                catch (e) { setOfferPlain(row.step); say(`The factory answered, but the ${label(row.step)} couldn't be filled in (${e.message}). You can make it from what's already written instead.`, 'warn'); }
+                return;
+            }
+            if (row.status === 'failed' || row.status === 'cancelled') {
+                setPending(null); setQueue(null); setOfferPlain(row.step);
+                say(`The factory couldn't write the ${label(row.step)}${row.note ? `: ${String(row.note).trim().replace(/[.!?]?$/, '.')}` : '.'} You can make it from what's already written instead.`, 'warn');
+                return;
+            }
+            const stats = await queueStats(pending.createdAt);
+            if (!stopped) setQueue(stats);
         };
         check();
         const t = setInterval(check, 15000);
-        return () => { stopped = true; clearInterval(t); };
+        const onShow = () => { if (!document.hidden) check(); };
+        document.addEventListener('visibilitychange', onShow);
+        return () => { stopped = true; clearInterval(t); document.removeEventListener('visibilitychange', onShow); };
     }, [pending?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
     return (
