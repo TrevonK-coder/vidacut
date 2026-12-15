@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
     FileText, Film, List, ChevronLeft, Plus, Trash2, Download, Clapperboard,
     Sparkles, Loader, Lock, Upload, X, Mic, MicOff, Image as ImageIcon
@@ -6,7 +6,10 @@ import {
 import { usePlan } from '../../context/PlanContext';
 import { geminiRefine, generateStoryboardImage, fileToBase64, parseAIScript } from '../../lib/ai/geminiRefine';
 import FactorySkeleton from './FactorySkeleton';
-import { loadSkeleton, saveSkeleton, skeletonFromScenes } from '../../lib/factory/skeleton';
+import FactoryFlow from './FactoryFlow';
+import { loadSkeleton, saveSkeleton, skeletonFromScenes, toScenes, toShotRows, toEditBrief } from '../../lib/factory/skeleton';
+import { stepState, hookOptions, scriptFromBrief, treatmentFrom, planText, emptyTreatment } from '../../lib/factory/flow';
+import { getKit } from '../../lib/autoedit/kits';
 import './ScriptBrief.css';
 
 // ─── Shared: AI Refine Button ─ ────────────────────────────────────────────────
@@ -410,8 +413,7 @@ const TREATMENT_FIELDS = [
     { key: 'audience', label: 'Target Audience', placeholder: 'Who is this for?', rows: 2 },
 ];
 
-function CreativeTreatment() {
-    const [values, setValues] = useState(() => Object.fromEntries(TREATMENT_FIELDS.map(f => [f.key, ''])));
+function CreativeTreatment({ values, setValues }) {
     const [aiRaw, setAiRaw] = useState('');
     const [aiResult, setAiResult] = useState('');
     const { plan } = usePlan();
@@ -576,27 +578,89 @@ const TABS = [
 export default function ScriptBrief({ onBack, onUseInEdit }) {
     const [activeTab, setActiveTab] = useState('factory');
     const { plan, setProjectScript } = usePlan();
-    // Kept here so switching tabs never loses work, and the factory skeleton can fill both.
+    // Kept here so switching tabs never loses work, and the factory path can fill every tab.
     const [scenes, setScenes] = useState(FIRST_SCENE);
     const [shots, setShots] = useState(FIRST_SHOT);
+    const [sk, setSk] = useState(() => loadSkeleton());
+    const [brief, setBrief] = useState(() => {
+        // A brief handed over from the GTB intranet or another site: ?brief=… opens here, filled in.
+        const q = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('brief') : null;
+        return q ? q.slice(0, 1500) : '';
+    });
+    const [treatment, setTreatment] = useState(emptyTreatment);
+    const [shotsReady, setShotsReady] = useState(false);
+    const [hooks, setHooks] = useState([]);
+    const [busy, setBusy] = useState(null);
+    const [flowNote, setFlowNote] = useState(null);
+    const abortRef = useRef(null);
 
-    const sendScenes = (rows) => {
-        if (!rows.length) return;
+    useEffect(() => { saveSkeleton(sk); }, [sk]);
+
+    const fillScript = (rows) => {
         setScenes(rows);
         setProjectScript(rows.map(s => `Scene ${s.scene}:\nVO: ${s.voiceover}\nAction: ${s.action}`).join('\n\n'));
-        setActiveTab('script');
     };
+    const sendScenes = (rows) => { if (!rows.length) return; fillScript(rows); setActiveTab('script'); };
     const sendShots = (rows) => { if (rows.length) { setShots(rows); setActiveTab('shotlist'); } };
-    // Script tab -> the factory's shot list. The skeleton tab reads the saved skeleton when it opens.
-    const [factoryNotice, setFactoryNotice] = useState(null);
-    const sendToFactory = async (rows) => {
-        const next = await skeletonFromScenes(rows, loadSkeleton());
-        saveSkeleton(next);
-        const n = next.shots.length;
-        setFactoryNotice(next.source === 'script-ai'
-            ? `Your ${next.beats.length} scenes are now the factory's shot list, with ${n} Higgsfield prompt${n === 1 ? '' : 's'}. Check the hook and shots, then copy it for the factory.`
-            : `The AI couldn't be reached, so the shot list comes straight from your scenes (${n} Higgsfield prompt${n === 1 ? '' : 's'}). Check the hook and shots, then copy it for the factory.`);
-        setActiveTab('factory');
+
+    const state = stepState({ brief, sk, scenes, treatment, shotsReady });
+    const say = (text, tone = 'ok') => setFlowNote({ text, tone });
+    const offline = "The AI couldn't be reached, so this comes straight from what's already written.";
+
+    const openEdit = () => {
+        const kit = getKit(sk.kitId);
+        onUseInEdit?.({ brief: toEditBrief(sk), kitId: kit.id, lengthS: Math.max(kit.lengthS[0], Math.min(kit.lengthS[1], Number(sk.lengthS) || 20)) });
+    };
+
+    // One step of the factory path. Each fills its own tab and opens it.
+    const runStep = async (id) => {
+        abortRef.current?.abort();
+        const ac = new AbortController(); abortRef.current = ac;
+        setFlowNote(null);
+        if (id === 'brief') { setActiveTab('factory'); say('Write a line or two in the brief below, or start from a factory trend or job.'); return; }
+        if (id === 'edit') {
+            if (!onUseInEdit) return;
+            if (!state.done.script && !state.done.hook) { say('Make at least a hook or a script first.', 'warn'); return; }
+            openEdit(); return;
+        }
+        setBusy(id);
+        try {
+            const ctx = planText(brief, sk, scenes);
+            if (id === 'hook') {
+                const { hooks: list, ai } = await hookOptions(ctx, sk, ac.signal);
+                setHooks(list);
+                setSk(p => ({ ...p, hook: list[0] }));
+                setActiveTab('factory');
+                say(ai ? `${list.length} factory hooks. The first is in; tap another to use it instead.` : `${offline} Tap a hook to use it.`, ai ? 'ok' : 'warn');
+            } else if (id === 'script') {
+                if (!brief.trim() && !sk.title && !sk.hook) throw new Error('Write a line in the brief first, or start from a factory trend or job.');
+                const next = await scriptFromBrief(brief || ctx, sk, ac.signal);
+                setSk(next);
+                fillScript(toScenes(next));
+                setShotsReady(false);
+                setActiveTab('script');
+                say(next.source === 'ai' ? `${next.beats.length} scenes written around your hook, in the kit's beat order. Edit them, then make the shot list.` : `${offline} Edit the scenes, then make the shot list.`, next.source === 'ai' ? 'ok' : 'warn');
+            } else if (id === 'shots') {
+                const next = await skeletonFromScenes(scenes, sk, ac.signal);
+                setSk(next);
+                setShots(toShotRows(next));
+                setShotsReady(true);
+                setActiveTab('factory');
+                const n = next.shots.length;
+                say(next.source === 'script-ai'
+                    ? `Your scenes are now the factory's shot list, with ${n} Higgsfield prompt${n === 1 ? '' : 's'} and an estimate. The Shot List tab has them too.`
+                    : `${offline} The shot list has ${n} Higgsfield prompt${n === 1 ? '' : 's'}; the Shot List tab has them too.`, next.source === 'script-ai' ? 'ok' : 'warn');
+            } else if (id === 'treatment') {
+                const { treatment: t, ai } = await treatmentFrom(ctx, sk, ac.signal);
+                setTreatment(t);
+                setActiveTab('treatment');
+                say(ai ? 'Treatment written from your plan. Change anything, then open the AI edit.' : `${offline} Change anything, then open the AI edit.`, ai ? 'ok' : 'warn');
+            }
+        } catch (e) {
+            if (e?.name !== 'AbortError') say(e.message, 'warn');
+        } finally {
+            if (abortRef.current === ac) setBusy(null);
+        }
     };
 
     return (
@@ -607,8 +671,13 @@ export default function ScriptBrief({ onBack, onUseInEdit }) {
             </div>
             <div className="sb-head">
                 <h2>Script <span className="gradient-text">&</span> Brief</h2>
-                <p className="text-muted">Start with the factory skeleton, then shape the script, treatment and shot list from it.</p>
+                <p className="text-muted">Follow the factory path, or work in any tab yourself. Every tab shares the same plan.</p>
             </div>
+            <FactoryFlow
+                state={state} busy={busy} note={flowNote} hooks={hooks} hook={sk.hook}
+                onRun={runStep} onOpen={setActiveTab}
+                onPickHook={h => setSk(p => ({ ...p, hook: h, beats: p.beats.map((b, i) => (i === 0 ? { ...b, text: h } : b)) }))}
+            />
             <div className="sb-tabs">
                 {TABS.map(t => {
                     const Icon = t.icon;
@@ -620,9 +689,9 @@ export default function ScriptBrief({ onBack, onUseInEdit }) {
                 })}
             </div>
             <div className="sb-panel glass-panel">
-                {activeTab === 'factory' && <FactorySkeleton notice={factoryNotice} onNotice={setFactoryNotice} onToScript={sendScenes} onToShots={sendShots} onUseInEdit={onUseInEdit} />}
-                {activeTab === 'script' && <ScriptEditor scenes={scenes} setScenes={setScenes} onToFactory={sendToFactory} />}
-                {activeTab === 'treatment' && <CreativeTreatment />}
+                {activeTab === 'factory' && <FactorySkeleton sk={sk} setSk={setSk} brief={brief} setBrief={setBrief} onShotsEdited={() => setShotsReady(true)} onToScript={sendScenes} onToShots={sendShots} onUseInEdit={onUseInEdit} />}
+                {activeTab === 'script' && <ScriptEditor scenes={scenes} setScenes={setScenes} onToFactory={() => runStep('shots')} />}
+                {activeTab === 'treatment' && <CreativeTreatment values={treatment} setValues={setTreatment} />}
                 {activeTab === 'shotlist' && <ShotList shots={shots} setShots={setShots} />}
             </div>
         </div>

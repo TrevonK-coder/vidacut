@@ -1,16 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
     Sparkles, Loader, Plus, Trash2, Copy, Download, Clapperboard, Wand2, FileText, List,
-    CheckCircle2, AlertCircle, Info, RefreshCw, Inbox,
+    CheckCircle2, AlertCircle, Info, RefreshCw, Inbox, TrendingUp,
 } from 'lucide-react';
 import { KITS } from '../../lib/autoedit/kits';
 import {
     FORMATS, PURPOSES, MODES, MODELS, HOOK_MAX_WORDS, NOT_CLAUSE,
-    emptySkeleton, loadSkeleton, saveSkeleton, generateSkeleton, fromJob, checks, totalEstimate,
+    emptySkeleton, generateSkeleton, fromJob, checks, totalEstimate,
     estimateShot, newBeat, newShot, renumberShots, retime, wordCount, buildPrompt,
     toFactory, toMarkdown, toScenes, toShotRows, toEditBrief, toHiggsfieldPrompts,
 } from '../../lib/factory/skeleton';
 import { HUB } from '../../lib/studio/studio';
+import { briefFromTrend } from '../../lib/factory/flow';
 
 const hasSharedSession = () => typeof document !== 'undefined' && /(?:^|;\s*)gtb-auth\.0=/.test(document.cookie);
 
@@ -60,21 +61,42 @@ function JobPicker({ onPick }) {
     );
 }
 
-export default function FactorySkeleton({ onToScript, onToShots, onUseInEdit, notice, onNotice }) {
-    const [sk, setSk] = useState(() => loadSkeleton());
-    const [brief, setBrief] = useState('');
-    const [busy, setBusy] = useState(false);
-    const [note, setNote] = useState(() => (notice ? { text: notice, tone: 'ok' } : null));
-    const abortRef = useRef(null);
+// The skeleton and brief live in Script & Brief, so the factory path and every tab share them.
+// TrendSync's verified trends, to start a brief from (signed-in team members).
+function TrendPicker({ onPick }) {
+    const [state, setState] = useState({ status: 'idle', trends: [], error: null });
+    if (!hasSharedSession()) return null;
+    const load = async () => {
+        setState(s => ({ ...s, status: 'loading', error: null }));
+        try {
+            const { listTrends } = await import('../../lib/studio/studio');
+            setState({ status: 'ready', trends: await listTrends(), error: null });
+        } catch (e) { setState({ status: 'error', trends: [], error: e.message }); }
+    };
+    return (
+        <div className="fs-jobs">
+            {state.status !== 'ready' && (
+                <button className="fs-chip" onClick={load} disabled={state.status === 'loading'}>
+                    {state.status === 'loading' ? <Loader size={13} className="spin-slow" /> : <TrendingUp size={13} />} Start from a factory trend
+                </button>
+            )}
+            {state.error && <p className="ai-error">{state.error}</p>}
+            {state.status === 'ready' && (state.trends.length
+                ? <div className="fs-job-list">{state.trends.map(t => (
+                    <button key={t.id} className="fs-job" onClick={() => onPick(t)}>
+                        <span className="fs-job-title">{t.title}</span>
+                        <span className="fs-job-meta">{[t.platform, t.category].filter(Boolean).join(' · ')}</span>
+                    </button>
+                ))}</div>
+                : <p className="fs-muted">No verified trends right now.</p>)}
+        </div>
+    );
+}
 
-    useEffect(() => { saveSkeleton(sk); }, [sk]);
-    // A shot list just made from the Script tab: show its message once, then clear it.
-    useEffect(() => { if (notice) onNotice?.(null); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-    useEffect(() => {
-        // A brief handed over from the GTB intranet or another site: ?brief=… opens here, filled in.
-        const q = new URLSearchParams(window.location.search).get('brief');
-        if (q) setBrief(q.slice(0, 1500));
-    }, []);
+export default function FactorySkeleton({ sk, setSk, brief, setBrief, onToScript, onToShots, onUseInEdit, onShotsEdited }) {
+    const [busy, setBusy] = useState(false);
+    const [note, setNote] = useState(null);
+    const abortRef = useRef(null);
 
     const flash = (text, tone = 'ok') => { setNote({ text, tone }); setTimeout(() => setNote(null), 3500); };
     const set = patch => setSk(p => ({ ...p, ...patch }));
@@ -93,7 +115,8 @@ export default function FactorySkeleton({ onToScript, onToShots, onUseInEdit, no
     };
 
     const updBeat = (id, f, v) => set({ beats: sk.beats.map(b => b.id === id ? { ...b, [f]: v } : b) });
-    const updShot = (i, f, v) => set({
+    const updShot = (i, f, v) => { onShotsEdited?.(); updShotRaw(i, f, v); };
+    const updShotRaw = (i, f, v) => set({
         shots: sk.shots.map((s, j) => {
             if (j !== i) return s;
             const n = { ...s, [f]: f === 'durationS' ? Math.max(1, Math.min(15, Number(v) || 1)) : v };
@@ -138,7 +161,14 @@ export default function FactorySkeleton({ onToScript, onToShots, onUseInEdit, no
                             credit estimate, and caption. Write a line, generate, then edit anything.
                         </p>
                     </div>
-                    <JobPicker onPick={job => { setSk(fromJob(job, sk.kitId)); setBrief(job.brief?.hook || job.title || ''); flash(`Opened ${job.title || job.id}. Its script and shots are filled in where the job had them.`); }} />
+                    <div className="fs-sources">
+                        <TrendPicker onPick={t => {
+                            setBrief(briefFromTrend(t));
+                            set({ trendId: t.id, page: sk.page || (Array.isArray(t.suggested_pages) && t.suggested_pages[0]) || '' });
+                            flash(`Brief started from the trend "${t.title}". Next, get the factory's hooks.`);
+                        }} />
+                        <JobPicker onPick={job => { setSk(fromJob(job, sk.kitId)); setBrief(job.brief?.hook || job.title || ''); flash(`Opened ${job.title || job.id}. Its script and shots are filled in where the job had them.`); }} />
+                    </div>
                 </div>
 
                 <textarea className="ai-raw-input" rows={3} maxLength={1500} value={brief} onChange={e => setBrief(e.target.value)}

@@ -121,7 +121,7 @@ export function emptySkeleton(kitId = 'punchy') {
   const kit = getKit(kitId);
   const len = Math.round((kit.lengthS[0] + kit.lengthS[1]) / 2);
   return {
-    v: SCHEMA_VERSION, title: '', page: '', jobId: null, formatVariant: 'reel', kitId: kit.id, lengthS: len,
+    v: SCHEMA_VERSION, title: '', page: '', jobId: null, trendId: null, formatVariant: 'reel', kitId: kit.id, lengthS: len,
     hook: '', beats: retime(kit.timeline.map(b => newBeat(b)), len), shots: [newShot(0)],
     caption: '', creditsLine: '', promptStyle: '', notes: '', source: 'blank', updatedAt: null,
   };
@@ -303,6 +303,7 @@ export function toFactory(sk) {
     higgsfield: { shots, estimateTotal: shots.reduce((a, s) => a + s.estimate, 0), estimateApprovedAt: null, actualTotal: null },
     aiLabel: shots.some(s => s.photoreal),
     editorJobId: sk.jobId || null,
+    trendId: sk.trendId || null,
     madeIn: 'vidacut-script-room',
   };
 }
@@ -359,8 +360,10 @@ export function toEditBrief(sk) {
 // The Script tab's scenes ({ scene, voiceover, action }) as the factory's shot list: one beat per scene, a hook of
 // 8 words or fewer, and Higgsfield shots for the scenes the camera can't get. Title, page, caption and the page look
 // already in the skeleton are kept. Nothing is generated and no credits are spent.
+// Scenes sent over from the skeleton carry "[0-2s]" and 'On screen: "..."' in their action; the picture is the rest.
+const pictureOf = a => clean(a, 600).replace(/^\[[^\]]{1,20}\]\s*/, '').replace(/\s*On screen:\s*"[^"]*"\s*$/i, '').trim();
 const usable = scenes => (Array.isArray(scenes) ? scenes : [])
-  .map(s => ({ vo: clean(s?.voiceover, 600), action: clean(s?.action, 600) }))
+  .map(s => ({ vo: clean(s?.voiceover, 600), action: pictureOf(s?.action) }))
   .filter(s => s.vo || s.action)
   .slice(0, 12);
 
@@ -415,7 +418,8 @@ export function plainFromScenes(scenes, sk) {
   const names = beatNames(rows.length, kit);
   const lengthS = lengthFor(rows.length, kit);
   const hookMax = Math.min(HOOK_MAX_WORDS, kit.maxWords); // the hook is also the first on-screen card
-  const hook = words(firstClause(rows[0].vo || rows[0].action), hookMax);
+  // A hook already picked (the factory path's hook step, or typed by hand) stays; otherwise it comes from scene 1.
+  const hook = words(sk.hook, hookMax) || words(firstClause(rows[0].vo || rows[0].action), hookMax);
   const beats = rows.map((r, i) => newBeat(names[i], {
     picture: r.action,
     text: i === 0 ? hook : words(firstClause(r.vo || r.action), kit.maxWords),
@@ -460,7 +464,7 @@ export async function skeletonFromScenes(scenes, sk, signal) {
     const out = await res.text();
     const raw = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
     const texts = Array.isArray(raw.texts) ? raw.texts : [];
-    const hook = words(raw.hook, Math.min(HOOK_MAX_WORDS, kit.maxWords)) || plain.hook;
+    const hook = clean(sk.hook) ? plain.hook : (words(raw.hook, Math.min(HOOK_MAX_WORDS, kit.maxWords)) || plain.hook);
     const beats = plain.beats.map((b, i) => ({ ...b, text: i === 0 ? hook : (words(texts[i], kit.maxWords) || b.text) }));
     const shots = (Array.isArray(raw.shots) ? raw.shots : [])
       .filter(x => Number.isInteger(Number(x?.scene)) && Number(x.scene) >= 1 && Number(x.scene) <= rows.length)

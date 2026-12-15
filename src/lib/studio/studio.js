@@ -61,6 +61,20 @@ export async function listJobs() {
   return data || [];
 }
 
+// TrendSync's verified trends that haven't run out, best first. Any studio member can read them.
+export async function listTrends() {
+  const sb = await studio();
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) throw new Error('Sign in to Glad To Build to see the factory trends.');
+  const { data, error } = await sb.from('trends')
+    .select('id,title,platform,category,description,format_pattern,sound_title,sound_artist,score,expires_at,suggested_pages')
+    .eq('verified', true)
+    .order('score', { ascending: false, nullsFirst: false }).limit(20);
+  if (error) throw new Error('Could not read trends: ' + error.message);
+  const now = Date.now();
+  return (data || []).filter(t => !t.expires_at || Date.parse(t.expires_at) > now).slice(0, 12);
+}
+
 const fileName = (a, i) => {
   const base = String(a.path || '').split('/').pop() || `clip-${i + 1}.mp4`;
   return /^\d{2}-/.test(base) ? base : `${String(i + 1).padStart(2, '0')}-${base}`;
