@@ -5,9 +5,9 @@
 // works from what is already written. Nothing here generates video or spends Higgsfield credits.
 
 import { getKit } from '../autoedit/kits';
+import { askFactoryJSON } from '../ai/factoryAI';
 import { HOOK_MAX_WORDS, generateSkeleton, wordCount, newBeat, retime } from './skeleton';
 
-const AI_URL = 'https://text.pollinations.ai/';
 const clean = (s, n = 400) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const words = (s, n) => clean(s).replace(/^["'“”]+|["'“”.!?;:,]+$/g, '').split(' ').filter(Boolean).slice(0, n).join(' ');
 
@@ -39,16 +39,7 @@ export function stepState({ brief, sk, scenes, treatment, shotsReady }) {
   return { done, next };
 }
 
-async function askJSON(system, user, signal, maxTokens = 900) {
-  const res = await fetch(AI_URL, {
-    method: 'POST', signal,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: 'openai', temperature: 0.7, max_tokens: maxTokens, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
-  });
-  if (!res.ok) throw new Error(`AI ${res.status}`);
-  const out = await res.text();
-  return JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
-}
+const askJSON = (system, user, signal, maxTokens = 900) => askFactoryJSON(system, user, { signal, maxTokens });
 
 // What the plan is about so far, for any step that needs context.
 export function planText(brief, sk, scenes) {

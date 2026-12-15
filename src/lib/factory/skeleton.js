@@ -9,10 +9,10 @@
 // which is the factory's rule: nothing generates until Trev approves the shot list and estimate.
 
 import { getKit } from '../autoedit/kits';
+import { askFactoryJSON } from '../ai/factoryAI';
 
 export const SCHEMA_VERSION = 1;
 const STORE_KEY = 'vc_factory_skeleton';
-const AI_URL = 'https://text.pollinations.ai/';
 
 export const FORMATS = [
   { id: 'reel', label: 'Reel' },
@@ -263,17 +263,10 @@ export async function generateSkeleton(brief, sk, signal) {
   const text = clean(brief, 1500);
   if (!text) throw new Error('Write a line or two about the video first.');
   try {
-    const res = await fetch(AI_URL, {
-      method: 'POST', signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'openai', temperature: 0.6, max_tokens: 1400, messages: [
-        { role: 'system', content: systemPrompt(kit, sk) },
-        { role: 'user', content: `Brief: ${text}${sk.page ? `\nPage: ${sk.page}` : ''}${sk.promptStyle ? `\nPage look for shots: ${sk.promptStyle}` : ''}${sk.notes ? `\nNotes: ${clean(sk.notes, 500)}` : ''}` },
-      ] }),
-    });
-    if (!res.ok) throw new Error(`AI ${res.status}`);
-    const out = await res.text();
-    const raw = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
+    const raw = await askFactoryJSON(
+      systemPrompt(kit, sk),
+      `Brief: ${text}${sk.page ? `\nPage: ${sk.page}` : ''}${sk.promptStyle ? `\nPage look for shots: ${sk.promptStyle}` : ''}${sk.notes ? `\nNotes: ${clean(sk.notes, 500)}` : ''}`,
+      { signal, maxTokens: 1400 });
     return normalize(raw, sk);
   } catch (e) {
     if (e?.name === 'AbortError') throw e;
@@ -452,17 +445,10 @@ export async function skeletonFromScenes(scenes, sk, signal) {
   const rows = usable(scenes);
   const script = rows.map((r, i) => `Scene ${i + 1}\nVoiceover: ${r.vo || '(none)'}\nAction: ${r.action || '(none)'}`).join('\n\n');
   try {
-    const res = await fetch(AI_URL, {
-      method: 'POST', signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'openai', temperature: 0.4, max_tokens: 1400, messages: [
-        { role: 'system', content: scenesPrompt(kit, sk, rows.length) },
-        { role: 'user', content: `${script}${sk.page ? `\n\nPage: ${sk.page}` : ''}${sk.promptStyle ? `\nPage look for shots: ${sk.promptStyle}` : ''}` },
-      ] }),
-    });
-    if (!res.ok) throw new Error(`AI ${res.status}`);
-    const out = await res.text();
-    const raw = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
+    const raw = await askFactoryJSON(
+      scenesPrompt(kit, sk, rows.length),
+      `${script}${sk.page ? `\n\nPage: ${sk.page}` : ''}${sk.promptStyle ? `\nPage look for shots: ${sk.promptStyle}` : ''}`,
+      { signal, maxTokens: 1400 });
     const texts = Array.isArray(raw.texts) ? raw.texts : [];
     const hook = clean(sk.hook) ? plain.hook : (words(raw.hook, Math.min(HOOK_MAX_WORDS, kit.maxWords)) || plain.hook);
     const beats = plain.beats.map((b, i) => ({ ...b, text: i === 0 ? hook : (words(texts[i], kit.maxWords) || b.text) }));

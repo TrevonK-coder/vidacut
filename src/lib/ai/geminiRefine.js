@@ -1,7 +1,8 @@
+import { askFactoryAI, aiNote } from './factoryAI';
 /**
- * AI text generation using Pollinations AI — 100% free, no API key.
+ * AI text generation through the team's AI (/api/factory-ai, Vercel AI Gateway); needs a Glad To Build sign-in.
  * Vision support: pass imageBase64 (without data URI prefix) to describe an image.
- * Docs: https://text.pollinations.ai
+ * Storyboard sketches still come from Pollinations' image service (generateStoryboardImage).
  */
 
 const SYSTEM_PROMPTS = {
@@ -37,25 +38,13 @@ export async function geminiRefine(_apiKey, type, content, imageBase64 = null, i
         ]
         : content;
 
-    const response = await fetch('https://text.pollinations.ai/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            model: 'openai',          // GPT-4o — supports vision
-            messages: [
-                { role: 'system', content: systemPrompt },
-                { role: 'user', content: userContent },
-            ],
-            temperature: 0.7,
-            max_tokens: 1500,
-        }),
+    const text = await askFactoryAI([
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userContent },
+    ], { maxTokens: 1500 }).catch(() => {
+        throw new Error(`${aiNote()} Please try again.`);
     });
-
-    if (!response.ok) {
-        throw new Error(`AI service error: ${response.status}. Please try again.`);
-    }
-
-    return (await response.text()).trim();
+    return text.trim();
 }
 
 // Alias

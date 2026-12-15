@@ -10,6 +10,7 @@ import FactoryFlow from './FactoryFlow';
 import { loadSkeleton, saveSkeleton, skeletonFromScenes, toScenes, toShotRows, toEditBrief } from '../../lib/factory/skeleton';
 import { stepState, hookOptions, scriptFromBrief, treatmentFrom, planText, emptyTreatment } from '../../lib/factory/flow';
 import { getKit } from '../../lib/autoedit/kits';
+import { aiNote } from '../../lib/ai/factoryAI';
 import './ScriptBrief.css';
 
 // ─── Shared: AI Refine Button ─ ────────────────────────────────────────────────
@@ -605,7 +606,7 @@ export default function ScriptBrief({ onBack, onUseInEdit }) {
 
     const state = stepState({ brief, sk, scenes, treatment, shotsReady });
     const say = (text, tone = 'ok') => setFlowNote({ text, tone });
-    const offline = "The AI couldn't be reached, so this comes straight from what's already written.";
+    const offline = () => `${aiNote()} For now this comes straight from what's already written.`;
 
     const openEdit = () => {
         const kit = getKit(sk.kitId);
@@ -631,7 +632,7 @@ export default function ScriptBrief({ onBack, onUseInEdit }) {
                 setHooks(list);
                 setSk(p => ({ ...p, hook: list[0] }));
                 setActiveTab('factory');
-                say(ai ? `${list.length} factory hooks. The first is in; tap another to use it instead.` : `${offline} Tap a hook to use it.`, ai ? 'ok' : 'warn');
+                say(ai ? `${list.length} factory hooks. The first is in; tap another to use it instead.` : `${offline()} Tap a hook to use it.`, ai ? 'ok' : 'warn');
             } else if (id === 'script') {
                 if (!brief.trim() && !sk.title && !sk.hook) throw new Error('Write a line in the brief first, or start from a factory trend or job.');
                 const next = await scriptFromBrief(brief || ctx, sk, ac.signal);
@@ -639,7 +640,7 @@ export default function ScriptBrief({ onBack, onUseInEdit }) {
                 fillScript(toScenes(next));
                 setShotsReady(false);
                 setActiveTab('script');
-                say(next.source === 'ai' ? `${next.beats.length} scenes written around your hook, in the kit's beat order. Edit them, then make the shot list.` : `${offline} Edit the scenes, then make the shot list.`, next.source === 'ai' ? 'ok' : 'warn');
+                say(next.source === 'ai' ? `${next.beats.length} scenes written around your hook, in the kit's beat order. Edit them, then make the shot list.` : `${offline()} Edit the scenes, then make the shot list.`, next.source === 'ai' ? 'ok' : 'warn');
             } else if (id === 'shots') {
                 const next = await skeletonFromScenes(scenes, sk, ac.signal);
                 setSk(next);
@@ -649,12 +650,12 @@ export default function ScriptBrief({ onBack, onUseInEdit }) {
                 const n = next.shots.length;
                 say(next.source === 'script-ai'
                     ? `Your scenes are now the factory's shot list, with ${n} Higgsfield prompt${n === 1 ? '' : 's'} and an estimate. The Shot List tab has them too.`
-                    : `${offline} The shot list has ${n} Higgsfield prompt${n === 1 ? '' : 's'}; the Shot List tab has them too.`, next.source === 'script-ai' ? 'ok' : 'warn');
+                    : `${offline()} The shot list has ${n} Higgsfield prompt${n === 1 ? '' : 's'}; the Shot List tab has them too.`, next.source === 'script-ai' ? 'ok' : 'warn');
             } else if (id === 'treatment') {
                 const { treatment: t, ai } = await treatmentFrom(ctx, sk, ac.signal);
                 setTreatment(t);
                 setActiveTab('treatment');
-                say(ai ? 'Treatment written from your plan. Change anything, then open the AI edit.' : `${offline} Change anything, then open the AI edit.`, ai ? 'ok' : 'warn');
+                say(ai ? 'Treatment written from your plan. Change anything, then open the AI edit.' : `${offline()} Change anything, then open the AI edit.`, ai ? 'ok' : 'warn');
             }
         } catch (e) {
             if (e?.name !== 'AbortError') say(e.message, 'warn');

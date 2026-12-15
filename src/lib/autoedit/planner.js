@@ -4,7 +4,7 @@
 // a plain plan is built from the brief so the edit still works.
 import { cutTimes } from './media';
 
-const AI_URL = 'https://text.pollinations.ai/';
+import { askFactoryAI } from '../ai/factoryAI';
 const END_S = 2;
 
 const words = s => String(s || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
@@ -40,16 +40,10 @@ async function askAI(brief, kit, sections, clips, signal) {
       content.push({ type: 'image_url', image_url: { url: c.thumb } });
     }
   });
-  const res = await fetch(AI_URL, {
-    method: 'POST', signal,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: 'openai', temperature: 0.6, max_tokens: 700, messages: [
-      { role: 'system', content: systemPrompt(kit, sections, clips.length) },
-      { role: 'user', content },
-    ] }),
-  });
-  if (!res.ok) throw new Error(`AI ${res.status}`);
-  const text = await res.text();
+  const text = await askFactoryAI([
+    { role: 'system', content: systemPrompt(kit, sections, clips.length) },
+    { role: 'user', content },
+  ], { signal, maxTokens: 700 });
   const json = text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1);
   return JSON.parse(json);
 }

@@ -12,6 +12,7 @@ import {
 } from '../../lib/factory/skeleton';
 import { HUB } from '../../lib/studio/studio';
 import { briefFromTrend } from '../../lib/factory/flow';
+import { aiNote } from '../../lib/ai/factoryAI';
 
 const hasSharedSession = () => typeof document !== 'undefined' && /(?:^|;\s*)gtb-auth\.0=/.test(document.cookie);
 
@@ -109,7 +110,7 @@ export default function FactorySkeleton({ sk, setSk, brief, setBrief, onToScript
         try {
             const next = await generateSkeleton(brief, sk, ac.signal);
             setSk(next);
-            flash(next.source === 'ai' ? 'Skeleton written. Check the hook and shots, then hand it on.' : "The AI couldn't be reached, so this skeleton comes straight from your brief.", next.source === 'ai' ? 'ok' : 'warn');
+            flash(next.source === 'ai' ? 'Skeleton written. Check the hook and shots, then hand it on.' : `${aiNote()} For now this skeleton comes straight from your brief.`, next.source === 'ai' ? 'ok' : 'warn');
         } catch (e) { if (e.name !== 'AbortError') flash(e.message, 'warn'); }
         finally { setBusy(false); }
     };

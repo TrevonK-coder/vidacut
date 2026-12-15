@@ -3,6 +3,7 @@ import { Sparkles, Wand2, RefreshCw, CheckCircle2, AlertTriangle } from 'lucide-
 import { KITS, FORMATS, QUALITIES, getKit } from '../../lib/autoedit/kits';
 import { applyWords, qa } from '../../lib/autoedit/planner';
 import './AutoEdit.css';
+import { aiNote } from '../../lib/ai/factoryAI';
 
 const isPhone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 700px)').matches;
 
@@ -85,7 +86,7 @@ export function PlanStep({ plan, setPlan, kitId, hasMusic, onBack, onReplan, onR
     <div className="ae">
       <h2><Sparkles size={20} className="icon-gradient" /> Your edit plan</h2>
       <p className="text-muted text-sm">
-        {plan.source === 'ai' ? 'The AI wrote these from your brief and your clips.' : "The AI couldn't be reached, so these come straight from your brief."}
+        {plan.source === 'ai' ? 'The AI wrote these from your brief and your clips.' : `${aiNote()} For now these come straight from your brief.`}
         {' '}Change any words, then render. {live.segments.length} shots, {live.total.toFixed(1)}s, {kit.name}.
       </p>
 
