@@ -1,7 +1,7 @@
 -- Factory AI requests: Vidacut's Script & Brief asks the Content Factory (Trev's Claude or Avoni) to write a step
 -- of pre-production (hook, script, shot list, treatment). Vidacut writes a waiting row; the factory's pickup claims
 -- it, answers with JSON in the shape the row's instructions ask for, and Vidacut fills the step when it sees the answer.
--- NOT APPLIED. Waits on Trev's yes. The pickup itself lives on the factory side (see the spec in the project files).
+-- Applied 15 Dec 2026 on Trev's yes. The pickup itself lives on the factory side (see the spec in the project files).
 
 create table public.factory_ai_requests (
   id uuid primary key default gen_random_uuid(),
