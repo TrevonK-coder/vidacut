@@ -23,6 +23,7 @@ export async function askFactory(step, request, plan) {
   const { data, error } = await sb.from('factory_ai_requests').insert({ step, input }).select('id,created_at,status').single();
   if (error) {
     if (missingTable(error)) throw fail('not-on', "The factory queue isn't switched on yet.");
+    if (/requests waiting for the factory/i.test(error.message)) throw fail('limit', error.message);
     if (/row-level security|permission/i.test(error.message)) throw fail('team', 'Asking the factory is for the Glad To Build team.');
     throw fail('error', 'Could not reach the factory: ' + error.message);
   }
@@ -66,7 +67,11 @@ export function waitText(stats) {
   return `Usually 10 to 50 minutes; it can take 3 to 6 hours when nobody is working the floor.${ahead}`;
 }
 
-export const elapsedText = (createdAt, now = Date.now()) => {
+// Past the slowest answers the factory has given (3 to 6 hours), say so instead of repeating the usual estimate.
+export const LONG_WAIT_MS = 6 * 60 * 60 * 1000;
+export const longWait = (createdAt, now = Date.now()) => now - Date.parse(createdAt) > LONG_WAIT_MS;
+
+export const elapsedText =(createdAt, now = Date.now()) => {
   const m = Math.max(0, Math.round((now - Date.parse(createdAt)) / 60000));
   return m < 1 ? 'Asked just now' : m < 60 ? `Asked ${m} min ago` : `Asked ${Math.floor(m / 60)} h ${m % 60} min ago`;
 };
