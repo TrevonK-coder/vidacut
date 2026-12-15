@@ -40,7 +40,7 @@ function StartModal({ onChoose }) {
           <button className="start-card start-card-ai" onClick={() => onChoose('ai')}>
             <div className="start-card-icon"><Sparkles size={32} /></div>
             <div>
-              <h3>✨ AI Assisted</h3>
+              <h3>AI Assisted</h3>
               <p>Upload clips and say what the video is for. AI writes the hook and captions, picks the order, cuts on the beat and styles it.</p>
               <ul>
                 <li>✍️ Hook, captions and end card written for you</li>
@@ -55,7 +55,7 @@ function StartModal({ onChoose }) {
           <button className="start-card start-card-manual" onClick={() => onChoose('manual')}>
             <div className="start-card-icon"><Scissors size={32} /></div>
             <div>
-              <h3>✂️ Timeline Editor</h3>
+              <h3>Timeline Editor</h3>
               <p>Cut it yourself on a real timeline. What you see in the preview is exactly what exports.</p>
               <ul>
                 <li>🎞 Trim, split and reorder clips, undo anything</li>
