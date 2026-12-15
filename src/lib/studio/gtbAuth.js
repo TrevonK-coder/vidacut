@@ -6,7 +6,8 @@
 // normal per-site storage.
 // The same file lives in every Glad To Build site. Change them all together.
 //
-// Use: createClient(url, key, { auth: { ...gtbAuth() } })
+// Use: const sb = createClient(url, key, { auth: { ...gtbAuth() } });
+//      gtbIdleWatch(sb);   // signs people out after IDLE_MINUTES without use, on every site at once
 
 const ROOT = 'gladtobuild.tech';
 const KEY = 'gtb-auth';
@@ -90,7 +91,10 @@ const migrate = () => {
 let last;
 const storage = {
   getItem: (key) => read(key),
-  setItem: (key, value) => { write(key, value); if (key === KEY) last = userId(value); },
+  setItem: (key, value) => {
+    write(key, value);
+    if (key === KEY) { const id = userId(value); if (id && id !== last) touch(true); last = id; }
+  },
   removeItem: (key) => { clear(key); if (key === KEY) last = null; },
 };
 
@@ -105,6 +109,82 @@ const follow = () => {
   document.addEventListener('visibilitychange', check);
   window.addEventListener('focus', check);
 };
+
+// ---------- Idle sign-out, shared by every Glad To Build site ----------
+// Any click, key, scroll or touch on any Glad To Build site writes the time to one shared cookie (gtb-seen).
+// When nobody has used any of the sites for IDLE_MINUTES, each open site signs the session out.
+// Someone who keeps working stays signed in, however long they work. Change the number here, in every site.
+export const IDLE_MINUTES = 30;
+const SEEN = 'gtb-seen';
+const nowMs = () => Date.now();
+const readSeen = () => {
+  let v = null;
+  if (onRoot()) v = jar()[SEEN];
+  else { const s = ls(); v = s ? s.getItem(SEEN) : null; }
+  const n = Number(v);
+  return n > 0 ? n : null;
+};
+let wrote = 0;
+function touch(force = false) {
+  if (typeof document === 'undefined') return;
+  const t = nowMs();
+  if (!force && t - wrote < 15000) return; // write at most every 15 seconds
+  // Once the limit has passed, only a sign-out or a new sign-in moves on: coming back does not undo it.
+  if (!force && gtbIsIdle()) return;
+  wrote = t;
+  if (onRoot()) put(SEEN, String(t), MAX_AGE);
+  else { const s = ls(); try { if (s) s.setItem(SEEN, String(t)); } catch { /* storage full or blocked */ } }
+}
+// True when the last use of any Glad To Build site is older than the limit (and the time is known).
+export function gtbIsIdle(minutes = IDLE_MINUTES) {
+  const seen = readSeen();
+  return seen !== null && nowMs() - seen > minutes * 60000;
+}
+
+// Watches for idleness and signs out cleanly: notes it in the activity log (gtb_note_idle_sign_out, if the
+// database has it), then signs out this browser's session. Returns { ready }: a promise that settles after the
+// check made on page load, so a page can wait for it before showing a signed-in screen.
+let watching = null;
+// Pass reload: true on pages that do not redraw on their own after a sign-out.
+export function gtbIdleWatch(client, { minutes = IDLE_MINUTES, onIdle, reload = false } = {}) {
+  if (watching) return watching;
+  if (!client || typeof window === 'undefined') return (watching = { ready: Promise.resolve(false) });
+  let busy = false;
+  const check = async () => {
+    if (busy || !gtbIsIdle(minutes)) return false;
+    busy = true;
+    try {
+      const { data } = await client.auth.getSession();
+      const session = data && data.session;
+      if (!session) return false;
+      // Someone who signed in after the last recorded use (on a site without this watcher) is not idle.
+      const signedIn = Date.parse((session.user && session.user.last_sign_in_at) || '') || 0;
+      if (signedIn > nowMs() - minutes * 60000) { touch(true); return false; }
+      try { if (onIdle) await onIdle(session); } catch { /* logging must never block the sign-out */ }
+      try { await client.rpc('gtb_note_idle_sign_out', { idle_minutes: minutes }); } catch { /* older database */ }
+      await client.auth.signOut({ scope: 'local' });
+      if (reload) location.reload();
+      return true;
+    } catch { return false; } finally { busy = false; }
+  };
+  // Check first (a page opened after a long break signs out), then start counting use from now.
+  const ready = check().then((out) => { if (!out) gtbTrackUse(); return out; });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+  setInterval(check, 20000);
+  return (watching = { ready });
+}
+
+// Counts use of this page as use of Glad To Build, so the shared sign-in is not ended while someone works here.
+// gtbIdleWatch starts it; a page that has no Supabase client of its own can call it directly.
+let tracking = false;
+export function gtbTrackUse() {
+  if (tracking || typeof window === 'undefined') return;
+  tracking = true;
+  touch();
+  const use = () => touch();
+  for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'mousemove', 'input', 'scroll']) window.addEventListener(ev, use, { passive: true, capture: true });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !gtbIsIdle()) touch(); });
+}
 
 let ready = false;
 export function gtbAuth() {
