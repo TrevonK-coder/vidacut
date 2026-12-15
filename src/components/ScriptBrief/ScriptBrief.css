@@ -990,3 +990,16 @@
   .ff { padding: 14px; }
   .ff-go { width: 100%; justify-content: center; }
 }
+
+/* Factory queue: a step waiting on the factory */
+.ff-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ff-wait { border: 1px solid rgba(224, 176, 96, 0.45); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+.ff-wait p { margin: 0; }
+.ff-wait-title { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 0.9rem; color: var(--text-primary); }
+.ff-wait-est { font-size: 0.85rem; color: var(--text-primary); }
+.ff-wait-sub { font-size: 0.78rem; }
+.ff-wait-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+@media (max-width: 640px) {
+  .ff-actions { width: 100%; }
+  .ff-actions .fs-chip { width: 100%; justify-content: center; }
+}

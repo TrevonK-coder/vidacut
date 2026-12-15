@@ -1,13 +1,13 @@
 // The factory path through Script & Brief: brief -> hook -> script -> shot list -> treatment -> edit.
 // Each step uses the Content Factory's rules (hook of 8 words or fewer, the kit's beats and card length, the
 // Higgsfield prompt formula) and fills the next tab, so pre-production moves forward one press at a time.
-// The AI is the same free text service the factory skeleton uses; when it can't be reached every step still
-// works from what is already written. Nothing here generates video or spends Higgsfield credits.
+// The AI steps are written by the Content Factory itself (Trev's Claude or Avoni): each step becomes a request in
+// the factory queue with its rules and the plan so far, and the answer fills the step. Every step also has a plain
+// version that works at once from what is already written. Nothing here generates video or spends Higgsfield credits.
 
 import { getKit } from '../autoedit/kits';
-import { HOOK_MAX_WORDS, generateSkeleton, wordCount, newBeat, retime } from './skeleton';
+import { HOOK_MAX_WORDS, wordCount, newBeat, retime, skeletonRequest, fromSkeletonAnswer } from './skeleton';
 
-const AI_URL = 'https://text.pollinations.ai/';
 const clean = (s, n = 400) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const words = (s, n) => clean(s).replace(/^["'“”]+|["'“”.!?;:,]+$/g, '').split(' ').filter(Boolean).slice(0, n).join(' ');
 
@@ -37,17 +37,6 @@ export function stepState({ brief, sk, scenes, treatment, shotsReady }) {
   };
   const next = STEPS.find(s => !done[s.id])?.id || 'edit';
   return { done, next };
-}
-
-async function askJSON(system, user, signal, maxTokens = 900) {
-  const res = await fetch(AI_URL, {
-    method: 'POST', signal,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: 'openai', temperature: 0.7, max_tokens: maxTokens, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
-  });
-  if (!res.ok) throw new Error(`AI ${res.status}`);
-  const out = await res.text();
-  return JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
 }
 
 // What the plan is about so far, for any step that needs context.
@@ -80,20 +69,25 @@ function plainHooks(text, kitId) {
   return [...new Set(parts.length ? parts : ['Watch this before you scroll'])].slice(0, 3);
 }
 
-export async function hookOptions(ctx, sk, signal) {
+export function hookRequest(ctx, sk) {
   const kit = getKit(sk.kitId);
   const n = hookLimit(sk.kitId);
   if (!clean(ctx)) throw new Error('Write a line in the brief first, or start from a factory trend or job.');
-  try {
-    const raw = await askJSON(
-      `You write scroll-stopping hooks for a short-form content factory. House style "${kit.name}": ${kit.voice}
+  return {
+    instructions: `You write scroll-stopping hooks for a short-form content factory. House style "${kit.name}": ${kit.voice}
 Rules: 3 different hooks, each at most ${n} words, readable on mute in 2 seconds, no hashtags, no emoji, no claims that are not in the brief. Use different angles: a question, a bold claim, a curiosity gap.
 Reply with JSON only: {"hooks":["...","...","..."]}`,
-      ctx, signal, 300);
-    const hooks = (Array.isArray(raw.hooks) ? raw.hooks : []).map(h => words(h, n)).filter(h => wordCount(h) >= 2);
-    if (hooks.length) return { hooks: [...new Set(hooks)].slice(0, 3), ai: true };
-  } catch (e) { if (e?.name === 'AbortError') throw e; }
-  return { hooks: plainHooks(ctx, sk.kitId), ai: false };
+    prompt: ctx,
+  };
+}
+
+export const plainHookList = (ctx, sk) => plainHooks(ctx, sk.kitId);
+
+// The factory's hooks, checked against the kit (length, at least two words). Falls back to the plain ones.
+export function hooksFromAnswer(raw, ctx, sk) {
+  const n = hookLimit(sk.kitId);
+  const hooks = (Array.isArray(raw?.hooks) ? raw.hooks : []).map(h => words(h, n)).filter(h => wordCount(h) >= 2);
+  return hooks.length ? [...new Set(hooks)].slice(0, 3) : plainHooks(ctx, sk.kitId);
 }
 
 // ─── Script ───────────────────────────────────────────────────────────────────
@@ -114,11 +108,18 @@ export function plainScript(brief, sk) {
   return { ...sk, hook, beats: retime(beats, sk.lengthS), source: 'plain' };
 }
 
-export async function scriptFromBrief(brief, sk, signal) {
+// The factory skeleton written around the chosen hook; the hook is kept exactly as picked.
+export function scriptRequest(brief, sk) {
   const hook = clean(sk.hook);
   const text = [clean(brief, 1300) || clean(sk.title), hook && `Open on this exact hook: "${hook}"`].filter(Boolean).join('\n');
-  const next = await generateSkeleton(text, sk, signal);
-  if (next.source !== 'ai') return plainScript(clean(brief, 1500) || clean(sk.title), sk);
+  if (!clean(text)) throw new Error('Write a line in the brief first, or start from a factory trend or job.');
+  return skeletonRequest(text, sk);
+}
+
+export function scriptFromAnswer(raw, brief, sk) {
+  const hook = clean(sk.hook);
+  const next = fromSkeletonAnswer(raw, sk);
+  if (!next.beats.some(b => clean(b.picture) || clean(b.vo))) return plainScript(clean(brief, 1500) || clean(sk.title), sk);
   if (!hook) return next;
   const beats = next.beats.map((b, i) => (i === 0 ? { ...b, text: words(hook, getKit(sk.kitId).maxWords) } : b));
   return { ...next, hook, beats };
@@ -141,20 +142,20 @@ export function plainTreatment(sk) {
   };
 }
 
-export async function treatmentFrom(ctx, sk, signal) {
+export function treatmentRequest(ctx, sk) {
   const kit = getKit(sk.kitId);
-  const base = plainTreatment(sk);
-  try {
-    const raw = await askJSON(
-      `You write a one-page creative treatment for a short-form 9:16 video made by a content factory. House style "${kit.name}": ${kit.voice}
+  return {
+    instructions: `You write a one-page creative treatment for a short-form 9:16 video made by a content factory. House style "${kit.name}": ${kit.voice}
 Use only what the plan says; do not invent names, brands or facts. Each field is 1-3 plain sentences.
 Fields: vision (the big idea), tone (tone and voice), references (kinds of films, ads or creators to look at, no links), palette (colour and look), music (genre, tempo, where it lifts), audience (who it is for and what they care about).
 Reply with JSON only: {"vision":"...","tone":"...","references":"...","palette":"...","music":"...","audience":"..."}`,
-      ctx, signal, 700);
-    const out = Object.fromEntries(TREATMENT_KEYS.map(k => [k, clean(raw[k], 600) || base[k]]));
-    return { treatment: out, ai: true };
-  } catch (e) { if (e?.name === 'AbortError') throw e; }
-  return { treatment: base, ai: false };
+    prompt: ctx,
+  };
+}
+
+export function treatmentFromAnswer(raw, sk) {
+  const base = plainTreatment(sk);
+  return Object.fromEntries(TREATMENT_KEYS.map(k => [k, clean(raw?.[k], 600) || base[k]]));
 }
 
 // ─── Trends (TrendSync) ───────────────────────────────────────────────────────

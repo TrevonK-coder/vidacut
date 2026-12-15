@@ -7,8 +7,13 @@ import { usePlan } from '../../context/PlanContext';
 import { geminiRefine, generateStoryboardImage, fileToBase64, parseAIScript } from '../../lib/ai/geminiRefine';
 import FactorySkeleton from './FactorySkeleton';
 import FactoryFlow from './FactoryFlow';
-import { loadSkeleton, saveSkeleton, skeletonFromScenes, toScenes, toShotRows, toEditBrief } from '../../lib/factory/skeleton';
-import { stepState, hookOptions, scriptFromBrief, treatmentFrom, planText, emptyTreatment } from '../../lib/factory/flow';
+import { loadSkeleton, saveSkeleton, plainFromScenes, scenesRequest, fromScenesAnswer, toScenes, toShotRows, toEditBrief } from '../../lib/factory/skeleton';
+import {
+    stepState, planText, emptyTreatment, STEPS,
+    hookRequest, hooksFromAnswer, plainHookList, scriptRequest, scriptFromAnswer, plainScript,
+    treatmentRequest, treatmentFromAnswer, plainTreatment,
+} from '../../lib/factory/flow';
+import { askFactory, readRequest, stopRequest, queueStats, loadPending, savePending } from '../../lib/factory/queue';
 import { getKit } from '../../lib/autoedit/kits';
 import './ScriptBrief.css';
 
@@ -370,11 +375,11 @@ function ScriptEditor({ scenes, setScenes, onToFactory }) {
                 <div className="to-factory glass-panel">
                     <div>
                         <p className="gbp-title"><Clapperboard size={15} /> Ready for the factory?</p>
-                        <p className="gbp-sub text-muted">One press turns these scenes into the factory's shot list: a hook of 8 words or fewer, a beat for each scene, and Higgsfield prompts with a credit estimate. Nothing is generated and no credits are spent.</p>
+                        <p className="gbp-sub text-muted">One press sends these scenes to the factory, which turns them into its shot list: a hook of 8 words or fewer, a beat for each scene, and Higgsfield prompts with a credit estimate. Nothing is generated and no credits are spent.</p>
                     </div>
                     <button className="btn-primary" onClick={turnIntoShotList} disabled={toFactoryBusy || !hasScript} title={hasScript ? '' : 'Write at least one scene first'}>
                         {toFactoryBusy ? <Loader size={16} className="spin-slow" /> : <Clapperboard size={16} />}
-                        {toFactoryBusy ? 'Building the shot list…' : 'Turn into factory shot list'}
+                        {toFactoryBusy ? 'Sending to the factory…' : 'Send to the factory for a shot list'}
                     </button>
                     {toFactoryError && <p className="ai-error">{toFactoryError}</p>}
                 </div>
@@ -592,9 +597,17 @@ export default function ScriptBrief({ onBack, onUseInEdit }) {
     const [hooks, setHooks] = useState([]);
     const [busy, setBusy] = useState(null);
     const [flowNote, setFlowNote] = useState(null);
-    const abortRef = useRef(null);
+    // The one step waiting on the factory: { id, step, createdAt }, kept on the device across visits.
+    const [pending, setPendingState] = useState(() => loadPending());
+    const [queue, setQueue] = useState(null);       // { ahead, typicalMinutes, recentAnswers } for the wait estimate
+    const [offerPlain, setOfferPlain] = useState(null); // a step the factory couldn't take, to do the plain way
+    const setPending = p => { savePending(p); setPendingState(p); };
 
     useEffect(() => { saveSkeleton(sk); }, [sk]);
+
+    // The answer lands on whatever is on the page when it arrives, so keep the latest plan at hand.
+    const live = useRef({});
+    live.current = { brief, sk, scenes, treatment };
 
     const fillScript = (rows) => {
         setScenes(rows);
@@ -605,63 +618,120 @@ export default function ScriptBrief({ onBack, onUseInEdit }) {
 
     const state = stepState({ brief, sk, scenes, treatment, shotsReady });
     const say = (text, tone = 'ok') => setFlowNote({ text, tone });
-    const offline = "The AI couldn't be reached, so this comes straight from what's already written.";
+    const label = id => STEPS.find(s => s.id === id)?.label.toLowerCase() || id;
 
     const openEdit = () => {
         const kit = getKit(sk.kitId);
         onUseInEdit?.({ brief: toEditBrief(sk), kitId: kit.id, lengthS: Math.max(kit.lengthS[0], Math.min(kit.lengthS[1], Number(sk.lengthS) || 20)) });
     };
 
-    // One step of the factory path. Each fills its own tab and opens it.
+    // Fills a step, from the factory's answer (raw) or, with no answer, the plain way from what's already written.
+    const fill = (id, raw) => {
+        const { brief: b, sk: k, scenes: sc } = live.current;
+        const ctx = planText(b, k, sc);
+        const fromFactory = raw != null;
+        if (id === 'hook') {
+            const list = fromFactory ? hooksFromAnswer(raw, ctx, k) : plainHookList(ctx, k);
+            setHooks(list);
+            setSk(p => ({ ...p, hook: list[0], beats: p.beats.map((x, i) => (i === 0 ? { ...x, text: list[0] } : x)) }));
+            setActiveTab('factory');
+            say(fromFactory ? `The factory wrote ${list.length} hooks. The first is in; tap another to use it instead.` : 'Hooks made from your brief. Tap one to use it.');
+        } else if (id === 'script') {
+            const next = fromFactory ? scriptFromAnswer(raw, b || ctx, k) : plainScript(b || ctx, k);
+            setSk(next);
+            fillScript(toScenes(next));
+            setShotsReady(false);
+            setActiveTab('script');
+            say(fromFactory ? `The factory wrote ${next.beats.length} scenes around your hook. Edit them, then make the shot list.` : 'Scenes made from your brief. Edit them, then make the shot list.');
+        } else if (id === 'shots') {
+            const next = fromFactory ? fromScenesAnswer(raw, sc, k) : plainFromScenes(sc, k);
+            setSk(next);
+            setShots(toShotRows(next));
+            setShotsReady(true);
+            setActiveTab('factory');
+            const n = next.shots.length;
+            say(`${fromFactory ? 'The factory turned your scenes into' : 'Your scenes are now'} the shot list, with ${n} Higgsfield prompt${n === 1 ? '' : 's'} and an estimate. The Shot List tab has them too.`);
+        } else if (id === 'treatment') {
+            setTreatment(fromFactory ? treatmentFromAnswer(raw, k) : plainTreatment(k));
+            setActiveTab('treatment');
+            say(fromFactory ? 'The factory wrote the treatment. Change anything, then open the AI edit.' : 'Treatment made from your plan. Change anything, then open the AI edit.');
+        }
+    };
+
+    const requestFor = (id) => {
+        const { brief: b, sk: k, scenes: sc } = live.current;
+        const ctx = planText(b, k, sc);
+        if (id === 'hook') return hookRequest(ctx, k);
+        if (id === 'script') return scriptRequest(b || ctx, k);
+        if (id === 'shots') return scenesRequest(sc, k);
+        return treatmentRequest(ctx, k);
+    };
+
+    // One step of the factory path: sent to the factory (Claude or Avoni), which fills it when it answers.
     const runStep = async (id) => {
-        abortRef.current?.abort();
-        const ac = new AbortController(); abortRef.current = ac;
-        setFlowNote(null);
+        setFlowNote(null); setOfferPlain(null);
         if (id === 'brief') { setActiveTab('factory'); say('Write a line or two in the brief below, or start from a factory trend or job.'); return; }
         if (id === 'edit') {
             if (!onUseInEdit) return;
             if (!state.done.script && !state.done.hook) { say('Make at least a hook or a script first.', 'warn'); return; }
             openEdit(); return;
         }
+        if (pending) { say(`The factory is still writing the ${label(pending.step)}. Wait for it, or stop waiting first.`, 'warn'); return; }
         setBusy(id);
         try {
-            const ctx = planText(brief, sk, scenes);
-            if (id === 'hook') {
-                const { hooks: list, ai } = await hookOptions(ctx, sk, ac.signal);
-                setHooks(list);
-                setSk(p => ({ ...p, hook: list[0] }));
-                setActiveTab('factory');
-                say(ai ? `${list.length} factory hooks. The first is in; tap another to use it instead.` : `${offline} Tap a hook to use it.`, ai ? 'ok' : 'warn');
-            } else if (id === 'script') {
-                if (!brief.trim() && !sk.title && !sk.hook) throw new Error('Write a line in the brief first, or start from a factory trend or job.');
-                const next = await scriptFromBrief(brief || ctx, sk, ac.signal);
-                setSk(next);
-                fillScript(toScenes(next));
-                setShotsReady(false);
-                setActiveTab('script');
-                say(next.source === 'ai' ? `${next.beats.length} scenes written around your hook, in the kit's beat order. Edit them, then make the shot list.` : `${offline} Edit the scenes, then make the shot list.`, next.source === 'ai' ? 'ok' : 'warn');
-            } else if (id === 'shots') {
-                const next = await skeletonFromScenes(scenes, sk, ac.signal);
-                setSk(next);
-                setShots(toShotRows(next));
-                setShotsReady(true);
-                setActiveTab('factory');
-                const n = next.shots.length;
-                say(next.source === 'script-ai'
-                    ? `Your scenes are now the factory's shot list, with ${n} Higgsfield prompt${n === 1 ? '' : 's'} and an estimate. The Shot List tab has them too.`
-                    : `${offline} The shot list has ${n} Higgsfield prompt${n === 1 ? '' : 's'}; the Shot List tab has them too.`, next.source === 'script-ai' ? 'ok' : 'warn');
-            } else if (id === 'treatment') {
-                const { treatment: t, ai } = await treatmentFrom(ctx, sk, ac.signal);
-                setTreatment(t);
-                setActiveTab('treatment');
-                say(ai ? 'Treatment written from your plan. Change anything, then open the AI edit.' : `${offline} Change anything, then open the AI edit.`, ai ? 'ok' : 'warn');
-            }
+            const { sk: k, brief: b, scenes: sc } = live.current;
+            const kit = getKit(k.kitId);
+            const req = requestFor(id);
+            const plan = {
+                brief: b, title: k.title, page: k.page, hook: k.hook, trendId: k.trendId || null, jobId: k.jobId || null,
+                kit: { id: kit.id, name: kit.name, maxWords: kit.maxWords, lengthS: kit.lengthS }, formatVariant: k.formatVariant, lengthS: k.lengthS,
+                scenes: sc.filter(x => x.voiceover?.trim() || x.action?.trim()).map(x => ({ voiceover: x.voiceover, action: x.action })),
+            };
+            const row = await askFactory(id, req, plan);
+            setPending({ id: row.id, step: id, createdAt: row.created_at });
+            setQueue(await queueStats(row.created_at));
+            say(`Sent to the factory. Trev's Claude or Avoni will write the ${label(id)}; it fills in here when it's ready.`);
         } catch (e) {
-            if (e?.name !== 'AbortError') say(e.message, 'warn');
-        } finally {
-            if (abortRef.current === ac) setBusy(null);
-        }
+            if (e.code) setOfferPlain(id);
+            say(`${e.message}${e.code ? ` You can make the ${label(id)} from what's already written instead.` : ''}`, 'warn');
+        } finally { setBusy(null); }
     };
+
+    const runPlain = (id) => {
+        setOfferPlain(null);
+        try { fill(id, null); } catch (e) { say(e.message, 'warn'); }
+    };
+
+    const stopWaiting = async ({ andPlain = false } = {}) => {
+        const p = pending;
+        setPending(null); setQueue(null);
+        if (p) { try { await stopRequest(p.id); } catch { /* the row stays; the factory may still answer */ } }
+        if (andPlain && p) runPlain(p.step);
+        else say('Stopped waiting for the factory.');
+    };
+
+    // While a step waits, look for the answer every 15 seconds (and refresh the wait estimate).
+    useEffect(() => {
+        if (!pending) return undefined;
+        let stopped = false;
+        const check = async () => {
+            try {
+                const row = await readRequest(pending.id);
+                if (stopped) return;
+                if (!row) { setPending(null); say('That request is gone from the factory queue.', 'warn'); return; }
+                if (row.status === 'answered') { setPending(null); setQueue(null); fill(row.step, row.answer || {}); return; }
+                if (row.status === 'failed' || row.status === 'cancelled') {
+                    setPending(null); setQueue(null); setOfferPlain(row.step);
+                    say(`The factory couldn't write the ${label(row.step)}${row.note ? `: ${String(row.note).trim().replace(/[.!?]?$/, '.')}` : '.'} You can make it from what's already written instead.`, 'warn');
+                    return;
+                }
+                setQueue(await queueStats(pending.createdAt));
+            } catch { /* signed out or offline for a moment; try again next time */ }
+        };
+        check();
+        const t = setInterval(check, 15000);
+        return () => { stopped = true; clearInterval(t); };
+    }, [pending?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
     return (
         <div className="sb-container">
@@ -675,7 +745,8 @@ export default function ScriptBrief({ onBack, onUseInEdit }) {
             </div>
             <FactoryFlow
                 state={state} busy={busy} note={flowNote} hooks={hooks} hook={sk.hook}
-                onRun={runStep} onOpen={setActiveTab}
+                pending={pending} queue={queue} offerPlain={offerPlain}
+                onRun={runStep} onPlain={runPlain} onStopWaiting={stopWaiting} onOpen={setActiveTab}
                 onPickHook={h => setSk(p => ({ ...p, hook: h, beats: p.beats.map((b, i) => (i === 0 ? { ...b, text: h } : b)) }))}
             />
             <div className="sb-tabs">
