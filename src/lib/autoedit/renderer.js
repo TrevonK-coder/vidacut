@@ -1,9 +1,14 @@
 // Renders an edit plan with ffmpeg.wasm, entirely in the browser.
 // Each segment is cut, framed to the format, colour-graded and captioned in the kit's
 // font; then segments are joined, the end card added and the music laid under it.
-import { fetchFile } from '@ffmpeg/util';
-import { getFFmpeg } from '../ffmpeg/core';
-import { DEFAULT_SETTINGS, toFFmpegVF } from '../editing/effectsProcessor';
+// Timeline edits add: stills, B-roll (covering the shot or picture-in-picture), per-clip colour,
+// zoom keyframes, transitions into a clip, voice / sound items and music that ducks under speech.
+import { fetchFile as fetchFileDefault } from '@ffmpeg/util';
+import { getFFmpeg } from '../ffmpeg/core.js';
+import { DEFAULT_SETTINGS, toFFmpegVF } from '../editing/effectsProcessor.js';
+import { zoomAt, isAnimated, mergeLook, resolveTrans, TRANSITION_INFO, PUNCH } from '../timeline/pro.js';
+
+const BASE = import.meta.env?.BASE_URL ?? './';
 
 const even = n => Math.max(2, Math.round(n / 2) * 2);
 const hex = c => '0x' + String(c).replace('#', '');
@@ -58,6 +63,29 @@ function tempo(speed) {
   return `atempo=${speed.toFixed(4)}`;
 }
 
+/**
+ * The zoom (punch-in / Ken Burns) for one shot, as ffmpeg filters, or ''. Shots are already framed to W×H.
+ * offset: where this shot starts inside its clip; len: the clip's length (keyframes span the whole clip).
+ * Still zooms are a crop and scale; moving ones use zoompan, one output frame per input frame.
+ */
+export function zoomFilter(zoom, trans, offset, len, W, H) {
+  if (!zoom && trans !== 'punch') return '';
+  if (!isAnimated(zoom, trans)) {
+    const z = zoomAt(zoom, 0, len, null);
+    if (z.s <= 1.001) return '';
+    return `crop=w=${even(W / z.s)}:h=${even(H / z.s)}:x=${Math.round(z.x * W)}:y=${Math.round(z.y * H)},scale=${W}:${H},setsar=1`;
+  }
+  const a = zoom?.from || { s: 1, x: 0, y: 0 }, b = zoom?.to || a;
+  const tl = `(${offset.toFixed(3)}+on/30)`;
+  const k = `(min(max(${tl}/${Math.max(0.001, len).toFixed(3)},0),1))`;
+  const e = `(${k}*${k}*(3-2*${k}))`;
+  const lerp = (p, q) => (p === q ? `${p}` : `(${p}+(${(q - p).toFixed(4)})*${e})`);
+  let s = lerp(a.s, b.s);
+  if (trans === 'punch') s = `(${s})*(1+${PUNCH.amount}*max(0,1-${tl}/${PUNCH.dur}))`;
+  const fx = lerp(a.x, b.x), fy = lerp(a.y, b.y);
+  return `zoompan=z='max(1,${s})':x='(iw-iw/zoom)*(0.5+(${fx})/2)':y='(ih-ih/zoom)*(0.5+(${fy})/2)':d=1:s=${W}x${H}:fps=30,setsar=1`;
+}
+
 async function probeAudio(ff, name) {
   const lines = [];
   const h = ({ message }) => lines.push(message);
@@ -81,9 +109,9 @@ async function probeAudio(ff, name) {
  * @param {(s:string)=>void} p.onStatus
  * @returns {Promise<string>} object URL of the finished MP4
  */
-export async function renderPlan({ plan, kit, format, scale = 1, files, music, grade, onProgress = () => {}, onStatus = () => {} }) {
+export async function renderPlan({ plan, kit, format, scale = 1, files, music, grade, onProgress = () => {}, onStatus = () => {}, ffmpeg = null, fetchFile = fetchFileDefault }) {
   onStatus('Loading the video engine…');
-  const ff = await getFFmpeg();
+  const ff = ffmpeg || await getFFmpeg();
   const W = even(format.w * scale), H = even(format.h * scale);
   const temp = [];
   const write = async (name, data) => { await ff.writeFile(name, data); temp.push(name); };
@@ -95,24 +123,32 @@ export async function renderPlan({ plan, kit, format, scale = 1, files, music, g
 
   try {
     onStatus('Loading fonts and clips…');
-    await write(kit.font, await fetchFile(`${import.meta.env.BASE_URL}fonts/${kit.font}`));
-    const used = [...new Set(plan.segments.map(s => s.clip))];
+    await write(kit.font, await fetchFile(`${BASE}fonts/${kit.font}`));
+    const used = [...new Set([...plan.segments.flatMap(s => [s.clip, s.overlay?.clip]), ...(plan.audios || []).map(a => a.file)].filter(i => i != null))];
+    const kindOf = {};
+    plan.segments.forEach(s => { kindOf[s.clip] = s.kind || 'video'; if (s.overlay) kindOf[s.overlay.clip] = s.overlay.kind || 'video'; });
     const hasAudio = {};
     for (const i of used) {
       await write(`in_${i}`, await fetchFile(files[i]));
-      hasAudio[i] = await probeAudio(ff, `in_${i}`);
+      hasAudio[i] = kindOf[i] === 'image' ? false : await probeAudio(ff, `in_${i}`);
     }
     const musicName = music ? `music_in${(music.name.match(/\.[a-z0-9]+$/i) || ['.mp3'])[0]}` : null;
     if (music) await write(musicName, await fetchFile(music));
 
-    const look = toFFmpegVF({ ...DEFAULT_SETTINGS, ...(grade || kit.grade) }).split(',').slice(1).join(','); // drop its scale; we frame below
+    const baseLook = { ...DEFAULT_SETTINGS, ...(grade || kit.grade) };
+    const lookVF = adj => toFFmpegVF(mergeLook(baseLook, adj)).split(',').slice(1).join(','); // drop its scale; we frame below
     const frame = `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,fps=30`;
+    // A source in: video seeks to its start; a still loops for the shot's length.
+    const input = (i, kind, start, len) => (kind === 'image'
+      ? ['-loop', '1', '-framerate', '30', '-t', String(+len.toFixed(3)), '-i', `in_${i}`]
+      : ['-ss', String(start), '-t', String(+len.toFixed(3)), '-i', `in_${i}`]);
     const parts = [];
     let clipSound = false; // any shot kept its own sound (then the music is mixed under it)
 
     for (let n = 0; n < plan.segments.length; n++) {
       const seg = plan.segments[n];
-      const speed = seg.speed || 1;
+      const speed = seg.kind === 'image' ? 1 : seg.speed || 1;
+      const ov = seg.overlay || null;
       onStatus(`Cutting shot ${n + 1} of ${plan.segments.length}…`);
       const caps = [];
       if (seg.caption) caps.push(captionFilter({ kit, W, H, file: `cap_${n}.txt`, text: seg.caption, hook: seg.hook }));
@@ -121,24 +157,57 @@ export async function renderPlan({ plan, kit, format, scale = 1, files, music, g
         enable: t.from > 0.01 || t.to < seg.dur - 0.01 ? [t.from, t.to] : null,
       })));
       for (const cap of caps) if (cap) await write(cap.file, cap.body);
-      const fade = kit.transition === 'fade' ? `fade=t=in:st=0:d=0.18` : '';
+
+      // How the shot enters: AI plans follow the kit; timeline clips choose (fade / flash / dip / punch / cut).
+      const trans = seg.trans ? resolveTrans(seg.trans, kit, seg.at > 0 ? 1 : 0) : (kit.transition === 'fade' ? 'kitfade' : 'cut');
+      const info = TRANSITION_INFO[trans];
+      const wash = trans === 'kitfade' ? 'fade=t=in:st=0:d=0.18'
+        : info?.dur ? `fade=t=in:st=0:d=${info.dur}${info.color === '#fff' ? ':color=white' : ''}` : '';
       const pts = speed !== 1 ? `setpts=PTS/${speed}` : '';
-      const vf = [pts, frame, look, fade, ...caps.filter(Boolean).map(c => c.filter)].filter(Boolean).join(',');
-      // Clip sound: kept at the shot's volume. Old AI plans have no volume: keep it only when there's no music.
+      const motion = zoomFilter(seg.zoom, trans, seg.offset || 0, seg.clipLen || seg.dur, W, H);
+
+      // Inputs: 0 = the clip, 1 = silence, 2 = B-roll over it.
+      const args = [...input(seg.clip, seg.kind, seg.start, seg.dur * speed), '-f', 'lavfi', '-t', String(seg.dur), '-i', 'anullsrc=r=44100:cl=stereo'];
+      const graph = [];
+      const mainV = [pts, frame, motion, lookVF(seg.look)].filter(Boolean).join(',');
+      let v = '[0:v]';
+      if (ov && ov.mode !== 'pip') {
+        args.push(...input(ov.clip, ov.kind, ov.start, seg.dur));
+        graph.push(`[2:v]${[frame, lookVF({})].filter(Boolean).join(',')}[pv]`);
+        v = '[pv]';
+      } else if (ov) {
+        args.push(...input(ov.clip, ov.kind, ov.start, seg.dur));
+        const pw = even(W * (ov.pip?.size || 0.38)), b = Math.max(2, Math.round(W * 0.006));
+        graph.push(`[0:v]${mainV}[base]`, `[2:v]scale=${pw}:-2,setsar=1,fps=30,${lookVF({})},pad=iw+${b * 2}:ih+${b * 2}:${b}:${b}:color=white[pip]`,
+          `[base][pip]overlay=x='(W-w)*${(ov.pip?.x ?? 0.92).toFixed(3)}':y='(H-h)*${(ov.pip?.y ?? 0.1).toFixed(3)}':eof_action=repeat[pv]`);
+        v = '[pv]';
+      } else {
+        graph.push(`[0:v]${mainV}[pv]`); v = '[pv]';
+      }
+      const post = [wash, ...caps.filter(Boolean).map(c => c.filter)].filter(Boolean).join(',');
+      graph.push(`${v}${post || 'null'}[v]`);
+
+      // Sound: the clip's own (at its volume), plus B-roll sound when it was turned up.
+      // Old AI plans have no volume: keep clip sound only when there's no music.
       const vol = seg.volume ?? (music ? 0 : 1);
       const useClip = vol > 0 && hasAudio[seg.clip];
-      const af = useClip ? [tempo(speed), vol !== 1 ? `volume=${vol}` : ''].filter(Boolean).join(',') : '';
+      const useOv = ov && ov.volume > 0 && hasAudio[ov.clip];
+      const sounds = [];
+      if (useClip) { graph.push(`[0:a:0]${[tempo(speed), `volume=${vol}`].filter(Boolean).join(',')},aresample=44100,aformat=channel_layouts=stereo[ca]`); sounds.push('[ca]'); }
+      if (useOv) { graph.push(`[2:a:0]volume=${ov.volume},aresample=44100,aformat=channel_layouts=stereo[oa]`); sounds.push('[oa]'); }
+      let aMap = '1:a';
+      if (sounds.length === 1) aMap = sounds[0];
+      else if (sounds.length > 1) { graph.push(`${sounds.join('')}amix=inputs=${sounds.length}:duration=longest:normalize=0[am]`); aMap = '[am]'; }
       const out = `seg_${n}.mp4`;
       await ff.exec([
-        '-ss', String(seg.start), '-t', String(+(seg.dur * speed).toFixed(3)), '-i', `in_${seg.clip}`,
-        '-f', 'lavfi', '-t', String(seg.dur), '-i', 'anullsrc=r=44100:cl=stereo',
-        '-filter_complex', `[0:v]${vf}[v]` + (af ? `;[0:a:0]${af}[a]` : ''),
-        '-map', '[v]', '-map', useClip ? (af ? '[a]' : '0:a:0') : '1:a',
+        ...args,
+        '-filter_complex', graph.join(';'),
+        '-map', '[v]', '-map', aMap,
         '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-pix_fmt', 'yuv420p', '-r', '30',
         '-c:a', 'aac', '-ar', '44100', '-ac', '2', '-b:a', '128k', '-t', String(seg.dur), out,
       ]);
       temp.push(out); parts.push(out); step++;
-      clipSound ||= useClip;
+      clipSound ||= useClip || useOv;
     }
 
     if (plan.endS) {
@@ -167,16 +236,42 @@ export async function renderPlan({ plan, kit, format, scale = 1, files, music, g
     temp.push('joined.mp4'); step++;
 
     const total = plan.total;
-    if (music) {
-      onStatus('Laying the music under it…');
-      const fadeOut = plan.musicFadeOut ?? 1.2;
-      const mv = plan.musicVolume ?? 1;
-      const mf = [mv !== 1 ? `volume=${mv}` : '', fadeOut > 0 ? `afade=t=out:st=${Math.max(0, total - fadeOut).toFixed(2)}:d=${fadeOut}` : ''].filter(Boolean).join(',') || 'anull';
+    const extras = plan.audios || [];
+    if (music || extras.length) {
+      onStatus(music ? 'Mixing the music and voice…' : 'Mixing the voice…');
+      // Inputs: 0 = the joined video (its sound is the clips' sound), 1 = music (looped), then each voice / sound file.
+      const args = ['-i', 'joined.mp4'];
+      if (music) args.push('-stream_loop', '-1', '-i', musicName);
+      const graph = [];
+      const bus = ['[0:a]'];
+      extras.forEach((x, k) => {
+        const idx = (music ? 2 : 1) + k;
+        args.push('-i', `in_${x.file}`);
+        const ms = Math.max(0, Math.round(x.start * 1000));
+        graph.push(`[${idx}:a]atrim=start=${x.in}:duration=${x.dur},asetpts=PTS-STARTPTS,volume=${x.volume},aresample=44100,aformat=channel_layouts=stereo,adelay=${ms}|${ms}[x${k}]`);
+        bus.push(`[x${k}]`);
+      });
+      let speech = '[0:a]';
+      if (bus.length > 1) { graph.push(`${bus.join('')}amix=inputs=${bus.length}:duration=first:dropout_transition=0:normalize=0[sp]`); speech = '[sp]'; }
+      if (music) {
+        const fadeOut = plan.musicFadeOut ?? 1.2;
+        const mv = plan.musicVolume ?? 1;
+        const mf = ['aresample=44100', 'aformat=channel_layouts=stereo', mv !== 1 ? `volume=${mv}` : '', fadeOut > 0 ? `afade=t=out:st=${Math.max(0, total - fadeOut).toFixed(2)}:d=${fadeOut}` : ''].filter(Boolean).join(',');
+        graph.push(`[1:a]${mf}[mu]`);
+        const speaks = clipSound || extras.length > 0;
+        if (plan.duck && speaks) {
+          // Ducking: the speech drives a compressor on the music, so the music dips whenever someone talks.
+          graph.push(`${speech}asplit=2[sp1][sc]`, `[mu][sc]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=400:makeup=1[mud]`, `[sp1][mud]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]`);
+        } else if (speaks) {
+          graph.push(`${speech}[mu]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]`);
+        } else {
+          graph.push(`[mu]anull[a]`);
+        }
+      } else {
+        graph.push(`${speech}anull[a]`);
+      }
       await ff.exec([
-        '-i', 'joined.mp4', '-stream_loop', '-1', '-i', musicName,
-        ...(clipSound
-          ? ['-filter_complex', `[1:a]${mf}[m];[0:a][m]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]`, '-map', '0:v', '-map', '[a]']
-          : ['-af', mf, '-map', '0:v', '-map', '1:a']),
+        ...args, '-filter_complex', graph.join(';'), '-map', '0:v', '-map', '[a]',
         '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k',
         '-t', String(total), '-movflags', '+faststart', 'final.mp4',
       ]);

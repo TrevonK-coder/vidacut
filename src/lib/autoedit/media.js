@@ -37,6 +37,17 @@ export async function findBeats(file, minGap = 0.25) {
   const ctx = new Ctx();
   try {
     const buf = await ctx.decodeAudioData(await file.arrayBuffer());
+    return { duration: buf.duration, beats: beatsFromBuffer(buf, minGap) };
+  } catch {
+    return { duration: 0, beats: [] };
+  } finally {
+    ctx.close?.();
+  }
+}
+
+/** Beat times in a decoded AudioBuffer (energy onsets, at least minGap apart). */
+export function beatsFromBuffer(buf, minGap = 0.25) {
+  {
     const data = buf.getChannelData(0), sr = buf.sampleRate, hop = 512, win = 1024;
     const energy = [];
     for (let i = 0; i + win < data.length; i += hop) {
@@ -53,11 +64,7 @@ export async function findBeats(file, minGap = 0.25) {
         beats.push((i * hop) / sr); last = i;
       }
     }
-    return { duration: buf.duration, beats };
-  } catch {
-    return { duration: 0, beats: [] };
-  } finally {
-    ctx.close?.();
+    return beats;
   }
 }
 
