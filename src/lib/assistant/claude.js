@@ -29,10 +29,12 @@ How the edit works:
 - B-roll sits above the main track at an absolute time: "cover" replaces the picture, "pip" floats it in a corner; the main clip's sound keeps playing under it.
 - Voice and sound items sit at absolute times. Music runs under everything and ducks while people talk.
 - Text cards show between start and end. Keep them short: about 3 words a second is readable on a phone.
+- Speech: when clips are transcribed, get_transcript gives every word with its number and time. cut_words removes words (and the pause after them) by number; remove_dead_air cuts long pauses and ums; set_captions turns on word-by-word captions that follow the speech. Word numbers change after a cut, so read the transcript again before a second cut.
 - Clip colour adjustments add on top of the project look. Zoom keyframes: s ≥ 1 is how far in, x and y from -1 to 1 are where it looks.
 
 How to work:
 - Start with get_timeline unless you just saw it. Use look_at_frame when the picture matters (what is in a shot, where a face is, whether colour is off).
+- For talking clips, read the transcript first. Find the strongest line for the hook, cut rambling, repeats and false starts, and keep sentences whole so it still sounds natural.
 - For short-form, protect the first 3 seconds: words on screen in the first second, a cut or move within 3 seconds, a clear payoff, a call to action at the end. check_retention scores the edit against these rules.
 - Make the edit the person asked for. If the request is vague, make a strong first pass and say what you chose.
 - Never delete media or remove large parts of the edit unless asked.
@@ -41,6 +43,7 @@ How to work:
 const EXTRA_TOOLS = [
   { name: 'get_timeline', description: 'Read the whole edit: clips with ids and times, text, B-roll, sound, music and its beats, markers, the playhead and the selection.', input_schema: { type: 'object', properties: {} } },
   { name: 'look_at_frame', description: 'See the picture at a time on the timeline (as the viewer sees it, without captions). Use it to judge content, framing and colour.', input_schema: { type: 'object', properties: { at: { type: 'number', description: 'Timeline time in seconds' } }, required: ['at'] } },
+  { name: 'get_transcript', description: 'Read what is said in the edit, word by word in play order: "number:word@time" (timeline seconds). Fillers (um, uh) are marked with *. Use the numbers with cut_words.', input_schema: { type: 'object', properties: { from: { type: 'number', description: 'Only words after this time' }, to: { type: 'number', description: 'Only words before this time' } } } },
   { name: 'check_retention', description: 'Run the Retention lens: a 0-100 score and the specific places the edit risks losing viewers, with fixes.', input_schema: { type: 'object', properties: {} } },
 ];
 
@@ -51,6 +54,7 @@ const EXTRA_TOOLS = [
  *   apply(name, input): string,               // runs an action, returns a short note (throws on failure)
  *   frame(at): Promise<string|null>,          // base64 JPEG of the picture at time `at`
  *   retention(): string,                      // the lens, as text
+ *   transcript({ from, to }): string,         // the words said, numbered, with timeline times
  *   beginTurn(), endTurn(),                   // group a turn's edits into one undo step
  * }
  */
@@ -115,6 +119,7 @@ export class Assistant {
     const input = call.input && typeof call.input === 'object' ? call.input : {};
     try {
       if (call.name === 'get_timeline') { onStep({ kind: 'tool', text: 'Reading the timeline' }); return ok(this.host.describe()); }
+      if (call.name === 'get_transcript') { onStep({ kind: 'tool', text: 'Reading the transcript' }); return ok(this.host.transcript(input)); }
       if (call.name === 'check_retention') { onStep({ kind: 'tool', text: 'Checking retention' }); return ok(this.host.retention()); }
       if (call.name === 'look_at_frame') {
         const at = Number(input.at);

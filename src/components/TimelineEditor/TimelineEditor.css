@@ -315,3 +315,23 @@
 }
 .te-music { padding-left: 62px; }
 .te-stage { position: relative; }
+
+/* ===== Round two (2026-12-16): edit by words, auto captions ===== */
+.te-tabs button { gap: 4px; padding: 7px 2px; font-size: 0.74rem; }
+.te-words:focus { outline: none; }
+.te-transcript { max-height: 44vh; overflow-y: auto; padding: 10px 12px; border-radius: 10px; background: #0a0a12; border: 1px solid #1d1d28; font-size: 0.92rem; line-height: 1.85; -webkit-user-select: none; user-select: none; }
+.te-transcript p { margin: 0 0 10px; }
+.te-transcript p:last-child { margin-bottom: 0; }
+.te-transcript span { cursor: text; border-radius: 4px; padding: 1px 0; transition: background .08s; }
+.te-transcript span:hover { background: #1e1b4b; }
+.te-transcript span.filler { color: var(--text-muted); text-decoration: underline dotted #64748b; text-underline-offset: 3px; }
+.te-transcript span.now { background: #312e81; color: #fff; }
+.te-transcript span.pick { background: #7f1d1d; color: #fecaca; text-decoration: line-through; text-decoration-color: #f87171; }
+.te-autocap { position: absolute; left: 50%; transform: translateX(-50%); width: 84%; z-index: 4; text-align: center; pointer-events: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 0 0.34em; line-height: 1.25; }
+.te-autocap[style*="translate(-50%, -50%)"] { transform: translate(-50%, -50%); }
+.te-autocap span { -webkit-text-stroke: var(--stroke) rgba(0,0,0,.9); paint-order: stroke fill; text-shadow: 0 0.05em 0 rgba(0,0,0,.5); display: inline-block; transition: transform .08s ease-out; }
+.te-autocap.karaoke span.now, .te-autocap.pop span.now { color: var(--accent); }
+.te-autocap.pop span.now { transform: scale(1.22); }
+.te-autocap.box span.now { background: var(--accent); border-radius: 0.18em; padding: 0 0.12em; -webkit-text-stroke: 0; text-shadow: none; }
+.te-autocap.reveal span.next { visibility: hidden; }
+.te-autocap-chip { position: absolute; top: 60%; height: 36%; border-radius: 4px; background: #facc1522; border: 1px solid #facc1555; pointer-events: none; overflow: hidden; font-size: 0.55rem; color: #fde68a; white-space: nowrap; padding: 0 3px; line-height: 1.4; }

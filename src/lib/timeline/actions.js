@@ -5,6 +5,7 @@
 // run(project, name, args, ctx) → { p, select?, note }   (throws Error with a plain-words reason)
 // ctx = { time, sel, kit, beats }  (the playhead, the selection and the music's beat grid)
 import * as T from './timeline.js';
+import * as W from './words.js';
 import { ZOOMS, beatSync, mergeLook, CLIP_LOOK_KEYS } from './pro.js';
 import { PRESETS } from '../editing/effectsProcessor.js';
 import { KITS, FORMATS } from '../autoedit/kits.js';
@@ -50,6 +51,18 @@ const pick = (v, list, name) => (v == null ? undefined : list.includes(v) ? v : 
 
 // Argument types: n = number, s = string, b = boolean, e = one of a list, o = object.
 const A = (type, desc, extra = {}) => ({ type, desc, ...extra });
+
+/** "4-6, 12" → [4, 5, 6, 12] (word numbers, checked against how many words there are). */
+function parseWordList(v, count) {
+  const out = new Set();
+  for (const part of String(v ?? '').split(',').map(x => x.trim()).filter(Boolean)) {
+    const m = part.match(/^(\d+)\s*(?:-|–|\.\.)\s*(\d+)$/);
+    const [a, b] = m ? [+m[1], +m[2]] : [+part, +part];
+    if (!Number.isInteger(a) || !Number.isInteger(b)) fail(`"${part}" isn't a word number or range.`);
+    for (let k = Math.min(a, b); k <= Math.max(a, b); k++) { if (k < 0 || k >= count) fail(`There is no word ${k} (words go 0 … ${count - 1}).`); out.add(k); }
+  }
+  return [...out].sort((x, y) => x - y);
+}
 const clipArg = A('s', 'Clip id or 1-based position. Leave out for the selected clip or the one under the playhead.');
 const at = A('n', 'Time on the timeline in seconds. Leave out for the playhead.');
 
@@ -98,6 +111,38 @@ export const ACTIONS = [
     } },
   { name: 'beat_sync', group: 'Music', label: 'Snap cuts to the beat', args: { clips: A('s', 'Comma-separated clip ids (leave out for every clip)') },
     run: (p, a, ctx) => { if (!ctx.beats?.length) fail('Add music first: the beat grid comes from the music.'); const ids = a.clips ? String(a.clips).split(',').map(s => s.trim()) : null; const q = beatSync(p, ctx.beats, ids); return { p: q, note: q === p ? 'Cuts were already on the beat' : 'Cuts moved onto the beat' }; } },
+
+  // ── Words (needs a transcript: the Words tab writes one out) ──
+  { name: 'cut_words', group: 'Words', label: 'Cut words out of the video', args: { words: A('s', 'Word numbers from get_transcript, e.g. "4-6, 12"') },
+    run: (p, a) => {
+      const all = W.timelineWords(p);
+      if (!all.length) fail('There is no transcript yet. Write out the speech in the Words tab first.');
+      const idx = parseWordList(a.words, all.length);
+      if (!idx.length) fail('Say which words to cut, by number (from get_transcript).');
+      const r = W.cutWords(p, idx);
+      return { p: r.p, note: `Cut ${idx.length} word${idx.length > 1 ? 's' : ''} (${r.cut.toFixed(1)}s)` };
+    } },
+  { name: 'remove_dead_air', group: 'Words', label: 'Remove dead air and ums', args: { gap: A('n', 'Pauses longer than this many seconds get cut (default 0.45)'), fillers: A('b', 'Also cut um, uh, erm (default true)'), punch: A('b', 'Punch in on every other jump cut (default false)') },
+    run: (p, a) => {
+      if (!W.timelineWords(p).length) fail('There is no transcript yet. Write out the speech in the Words tab first.');
+      const d = W.deadAir(p, { gap: a.gap != null ? Math.max(0.25, num(a.gap, 'gap')) : 0.45, fillers: a.fillers !== false });
+      if (!d.ranges.length) return { p, note: 'No dead air to cut' };
+      const before = new Set(p.clips.map(c => c.id));
+      let { p: q, cut } = W.cutRanges(p, d.ranges);
+      if (a.punch) q = W.punchAlternate(q, q.clips.filter(c => !before.has(c.id) || c.trans === 'cut').map(c => c.id));
+      return { p: q, note: `Cut ${cut.toFixed(1)}s of dead air${d.fillers && a.fillers !== false ? ' and ums' : ''}` };
+    } },
+  { name: 'set_captions', group: 'Words', label: 'Auto captions from the speech', args: { on: A('b', 'Show captions'), style: A('e', 'karaoke = word lights up, pop = word grows, box = word gets a box, reveal = words appear as said', { options: W.CAPTION_STYLES }), pos: A('e', 'Where', { options: ['top', 'center', 'lower'] }), size: A('e', 'Size', { options: T.TEXT_SIZES }), words: A('n', 'Most words on screen at once, 1 … 6') },
+    run: (p, a) => {
+      const c = { ...W.CAPTION_DEFAULT, ...(p.captions || {}) };
+      if (a.on != null) c.on = !!a.on;
+      if (a.style) c.style = pick(a.style, W.CAPTION_STYLES, 'style');
+      if (a.pos) c.pos = pick(a.pos, ['top', 'center', 'lower'], 'pos');
+      if (a.size) c.size = pick(a.size, T.TEXT_SIZES, 'size');
+      if (a.words != null) c.words = Math.max(1, Math.min(6, Math.round(num(a.words, 'words'))));
+      if (Object.keys(a).length === 0) c.on = true;
+      return { p: { ...p, captions: c }, note: c.on ? `Captions on (${c.style})` : 'Captions off' };
+    } },
 
   // ── Text ──
   { name: 'add_text', group: 'Text', label: 'Add text at playhead', keys: 'T', args: { text: A('s', 'The words'), start: A('n', 'Start (default playhead)'), end: A('n', 'End'), pos: A('e', 'Where', { options: T.TEXT_POS }), style: A('e', 'Look', { options: T.TEXT_STYLES }), size: A('e', 'Size', { options: T.TEXT_SIZES }), hook: A('b', 'Accent colour (for hooks)') },
@@ -244,6 +289,10 @@ export function describe(p, { kit, time = 0, sel = null, beats = [] } = {}) {
   if (p.overlays.length) { lines.push('B-roll:'); p.overlays.forEach(o => lines.push(`  ${o.id} ${o.start.toFixed(2)}–${(o.start + T.itemLen(o)).toFixed(2)}s ${name(o.mediaId)} [${o.in.toFixed(2)}–${o.out.toFixed(2)}] ${o.mode}`)); }
   if (p.audios.length) { lines.push('Voice / sound:'); p.audios.forEach(a => lines.push(`  ${a.id} ${a.start.toFixed(2)}–${(a.start + T.itemLen(a)).toFixed(2)}s ${name(a.mediaId)} ${a.kind} ${Math.round(a.volume * 100)}%`)); }
   lines.push(p.music ? `Music: ${name(p.music.mediaId)} · ${Math.round(p.music.volume * 100)}% · fade ${p.music.fadeOut}s · ducking ${p.music.duck !== false ? 'on' : 'off'}${beats.length ? ` · beats at ${beats.slice(0, 40).map(b => b.toFixed(2)).join(', ')}${beats.length > 40 ? '…' : ''}` : ''}` : 'Music: none');
+  const words = W.timelineWords(p);
+  if (words.length) lines.push(`Speech: ${words.length} words transcribed${W.untranscribed(p).length ? ` (${W.untranscribed(p).length} clip(s) not transcribed yet)` : ''}. Read them with get_transcript.`);
+  else if (p.clips.length) lines.push('Speech: not transcribed yet (the Words tab writes it out).');
+  if (p.captions?.on) lines.push(`Auto captions: on · ${p.captions.style} · ${p.captions.pos} · ${p.captions.size} · up to ${p.captions.words} words`);
   if (p.markers.length) lines.push(`Markers: ${p.markers.map(m => `${m.id}@${m.t.toFixed(2)}s "${m.label}"`).join('; ')}`);
   return lines.join('\n');
 }

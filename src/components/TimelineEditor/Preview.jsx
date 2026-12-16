@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { locate, textsAt, totalLen, clipStarts, clipLen, itemLen } from '../../lib/timeline/timeline';
 import { zoomAt, zoomCSS, mergeLook, resolveTrans, washAt, TRANSITION_INFO } from '../../lib/timeline/pro';
+import { captionCues, cueAt } from '../../lib/timeline/words';
 import { toCSSFilter, DEFAULT_SETTINGS } from '../../lib/editing/effectsProcessor';
 import { getFormat } from '../../lib/autoedit/kits';
 
@@ -51,6 +52,28 @@ function Caption({ t, kit, family, unit, selected, onSelect }) {
   );
 }
 
+/** Word-by-word captions from the speech, the same look the export draws with libass (see autoedit/ass.js). */
+const AUTO_SIZES = { sm: 0.058, md: 0.075, lg: 0.095 };
+function AutoCaption({ cues, time, opts, kit, family, unit }) {
+  const hit = cueAt(cues, time);
+  if (!hit) return null;
+  const size = unit * (AUTO_SIZES[opts.size] || AUTO_SIZES.md) * 0.86; // ASS sizes by line height; CSS by em
+  const caps = opts.caps ?? kit.caps;
+  const pos = opts.pos || 'lower';
+  const style = {
+    fontFamily: `${family}, Inter, sans-serif`, fontSize: size, lineHeight: 1.25, color: kit.palette.text,
+    textTransform: caps ? 'uppercase' : 'none',
+    ...(pos === 'top' ? { top: '13%' } : pos === 'center' ? { top: '50%', transform: 'translate(-50%, -50%)' } : { bottom: '28%' }),
+  };
+  return (
+    <div className={`te-autocap ${opts.style || 'karaoke'}`} style={{ ...style, '--accent': kit.palette.accent, '--stroke': `${Math.max(1, size * 0.07)}px` }} aria-live="off">
+      {hit.cue.words.map((x, i) => (
+        <span key={i} className={i === hit.word ? 'now' : i < hit.word ? 'said' : 'next'}>{x.w}</span>
+      ))}
+    </div>
+  );
+}
+
 // Keeps a media element on a source time: seeks when it has drifted, plays or pauses, at a rate.
 function follow(el, url, target, { play, rate = 1, volume = 1, muted = false, tol = 0.18 }) {
   if (!el) return;
@@ -83,6 +106,7 @@ export default function Preview({ project, kit, urls, time, setTime, playing, se
   const base = useMemo(() => ({ ...DEFAULT_SETTINGS, ...(Object.keys(project.look || {}).length ? project.look : kit.grade) }), [project.look, kit.grade]);
   const [ovAspect, setOvAspect] = useState(9 / 16);
   const kindOf = id => project.media.find(m => m.id === id)?.kind || 'video';
+  const cues = useMemo(() => (project.captions?.on ? captionCues(project) : []), [project]);
 
   // Fit the frame inside the stage at the project's shape, and size captions to it like the renderer does.
   const stageRef = useRef(null);
@@ -217,6 +241,7 @@ export default function Preview({ project, kit, urls, time, setTime, playing, se
         {textsAt(project, time).map(t => (
           <Caption key={t.id} t={t} kit={kit} family={family} unit={unit} selected={selectedText === t.id} onSelect={onSelectText} />
         ))}
+        {project.captions?.on && !showEnd && <AutoCaption cues={cues} time={time} opts={project.captions} kit={kit} family={family} unit={unit} />}
         {project.formatId === '9:16' && <div className="te-safe" aria-hidden="true" title="Instagram covers this area" />}
       </div>
       {children}

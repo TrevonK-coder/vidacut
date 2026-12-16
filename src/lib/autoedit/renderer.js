@@ -5,6 +5,7 @@
 // zoom keyframes, transitions into a clip, voice / sound items and music that ducks under speech.
 import { fetchFile as fetchFileDefault } from '@ffmpeg/util';
 import { getFFmpeg } from '../ffmpeg/core.js';
+import { buildASS } from './ass.js';
 import { DEFAULT_SETTINGS, toFFmpegVF } from '../editing/effectsProcessor.js';
 import { zoomAt, isAnimated, mergeLook, resolveTrans, TRANSITION_INFO, PUNCH } from '../timeline/pro.js';
 
@@ -123,7 +124,9 @@ export async function renderPlan({ plan, kit, format, scale = 1, files, music, g
 
   try {
     onStatus('Loading fonts and clips…');
-    await write(kit.font, await fetchFile(`${BASE}fonts/${kit.font}`));
+    const fontData = await fetchFile(`${BASE}fonts/${kit.font}`);
+    await write(kit.font, fontData.slice()); // writeFile hands the buffer to the worker, so each write gets its own copy
+    if (plan.captions?.cues?.length) { try { await ff.createDir('/fonts'); } catch { /* already there */ } await write(`/fonts/${kit.font}`, fontData.slice()); }
     const used = [...new Set([...plan.segments.flatMap(s => [s.clip, s.overlay?.clip]), ...(plan.audios || []).map(a => a.file)].filter(i => i != null))];
     const kindOf = {};
     plan.segments.forEach(s => { kindOf[s.clip] = s.kind || 'video'; if (s.overlay) kindOf[s.overlay.clip] = s.overlay.kind || 'video'; });
@@ -157,6 +160,12 @@ export async function renderPlan({ plan, kit, format, scale = 1, files, music, g
         enable: t.from > 0.01 || t.to < seg.dur - 0.01 ? [t.from, t.to] : null,
       })));
       for (const cap of caps) if (cap) await write(cap.file, cap.body);
+      // Auto captions from the speech (word by word), drawn by libass on top of everything in the shot.
+      let assVF = '';
+      if (plan.captions?.cues?.length) {
+        const body = buildASS({ cues: plan.captions.cues, at: seg.at ?? 0, dur: seg.dur, W, H, kit, opts: plan.captions });
+        if (body) { await write(`words_${n}.ass`, body); assVF = `ass=filename=words_${n}.ass:fontsdir=/fonts`; }
+      }
 
       // How the shot enters: AI plans follow the kit; timeline clips choose (fade / flash / dip / punch / cut).
       const trans = seg.trans ? resolveTrans(seg.trans, kit, seg.at > 0 ? 1 : 0) : (kit.transition === 'fade' ? 'kitfade' : 'cut');
@@ -184,7 +193,7 @@ export async function renderPlan({ plan, kit, format, scale = 1, files, music, g
       } else {
         graph.push(`[0:v]${mainV}[pv]`); v = '[pv]';
       }
-      const post = [wash, ...caps.filter(Boolean).map(c => c.filter)].filter(Boolean).join(',');
+      const post = [wash, ...caps.filter(Boolean).map(c => c.filter), assVF].filter(Boolean).join(',');
       graph.push(`${v}${post || 'null'}[v]`);
 
       // Sound: the clip's own (at its volume), plus B-roll sound when it was turned up.
