@@ -26,6 +26,7 @@ import CommandBar from './CommandBar';
 import Scopes from './Scopes';
 import { LensPanel, ClaudePanel, CodePanel } from './Panels';
 import WordsPanel from './Words';
+import * as AC from '../../lib/timeline/autocut';
 import './TimelineEditor.css';
 
 const fmtTime = s => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
@@ -176,9 +177,11 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
   const beats = useMemo(() => (musicSound?.beats?.length ? beatTimes(musicSound.beats, musicDur, total) : []), [musicSound, musicDur, total]);
   const lens = useMemo(() => retention(project, kit, { beats, hasVoice: (project.audios || []).length > 0 }), [project, kit, beats]);
   const lanes = useMemo(() => storyLanes(project, kit), [project, kit]);
+  // Waveform peaks by media id: how loud each moment is (punch-ins and Shorts use it to find stressed lines).
+  const sound = useMemo(() => Object.fromEntries(Object.entries(assets).filter(([, a]) => a?.sound?.peaks).map(([id, a]) => [id, a.sound])), [assets]);
 
   // ── One way to edit: named actions ──
-  const ctx = () => ({ time, sel, kit, beats, range });
+  const ctx = () => ({ time, sel, kit, beats, range, sound });
   const act = useCallback((name, args = {}) => {
     try {
       const r = A.run(projectRef.current, name, args, ctx());
@@ -188,7 +191,7 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
       return r;
     } catch (e) { say(e.message, true); return null; }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [time, sel, kit, beats, range, commit, say]);
+  }, [time, sel, kit, beats, range, sound, commit, say]);
   const runScript = steps => {
     const r = A.runScript(projectRef.current, steps, ctx());
     commit(r.p);
@@ -396,20 +399,30 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
   const workRef = useRef(null);   // the edit as Claude changes it within one request
   const turnKey = useRef(null);
   const live = useRef({});
-  useEffect(() => { live.current = { time, sel, kit, beats, range, urls, lens }; });
+  useEffect(() => { live.current = { time, sel, kit, beats, range, urls, lens, sound }; });
   const host = useMemo(() => ({
     beginTurn: () => { workRef.current = projectRef.current; turnKey.current = `claude-${Date.now()}`; dispatch({ type: 'endMerge' }); },
     endTurn: () => { dispatch({ type: 'endMerge' }); turnKey.current = null; },
     describe: () => A.describe(workRef.current, { kit: getKit(workRef.current.kitId), time: live.current.time, sel: live.current.sel, beats: live.current.beats }),
     apply: (name, input) => {
-      const { time: t, sel: s, beats: b, range: rg } = live.current;
-      const r = A.run(workRef.current, name, input, { time: t, sel: s, kit: getKit(workRef.current.kitId), beats: b, range: rg });
+      const { time: t, sel: s, beats: b, range: rg, sound: snd } = live.current;
+      const r = A.run(workRef.current, name, input, { time: t, sel: s, kit: getKit(workRef.current.kitId), beats: b, range: rg, sound: snd });
       workRef.current = r.p;
       dispatch({ type: 'commit', update: r.p, merge: turnKey.current });
       if (r.select) setSel(r.select);
       return r.note || 'Done';
     },
     transcript: ({ from, to } = {}) => W.transcriptForAI(workRef.current, { from: from ?? -Infinity, to: to ?? Infinity }),
+    reviewCuts: ({ pace } = {}) => {
+      const plan = AC.tightenPlan(workRef.current, { pace: pace || 'natural' });
+      if (!W.timelineWords(workRef.current).length) return 'No transcript yet. Ask the person to press "Write out the speech" in the Words tab.';
+      const lines = plan.items.map(i => (i.kind === 'pause' ? `pauses: ${i.text} over the pace, ${i.seconds}s` : `${i.id} @${i.t0.toFixed(2)}s ${i.reason}: "${i.text}" (words ${i.words[0]}-${i.words.at(-1)})`));
+      return `Tighten would cut ${plan.seconds}s in all.\n${lines.join('\n') || 'Nothing to cut.'}`;
+    },
+    shortParts: ({ min, max } = {}) => {
+      const parts = AC.shortCandidates(workRef.current, { min: min ?? 30, max: max ?? 45, sound: live.current.sound });
+      return parts.length ? parts.map((x, k) => `part ${k + 1}: ${x.t0.toFixed(2)}–${x.t1.toFixed(2)}s (${(x.t1 - x.t0).toFixed(0)}s) score ${x.score}. Hook: "${x.hook}". Why: ${x.why.join(', ') || 'dense speech'}`).join('\n') : 'No transcript yet, so no parts to suggest.';
+    },
     frame: at => grabFrame(workRef.current, at, live.current.urls, getFormat(workRef.current.kitId && workRef.current.formatId)),
     retention: () => {
       const l = retention(workRef.current, getKit(workRef.current.kitId), { beats: live.current.beats, hasVoice: (workRef.current.audios || []).length > 0 });
@@ -443,6 +456,8 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
       retention: () => retention(projectRef.current, getKit(projectRef.current.kitId), { beats: live.current.beats }),
       transcript: () => W.timelineWords(projectRef.current).map(({ w, t0, t1, filler }, i) => ({ i, w, t0, t1, filler })),
       transcribe: opts => transcribeRef.current?.(opts),
+      reviewCuts: opts => AC.tightenPlan(projectRef.current, opts),
+      shortParts: opts => AC.shortCandidates(projectRef.current, { ...opts, sound: live.current.sound }),
       seek: t => setTime(Math.max(0, +t || 0)), play: () => setPlaying(true), pause: () => setPlaying(false),
       undo: () => dispatch({ type: 'undo' }), redo: () => dispatch({ type: 'redo' }),
       export: { otio: () => toOTIO(projectRef.current), edl: () => toEDL(projectRef.current), json: () => toJSON(projectRef.current) },
@@ -488,7 +503,12 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
       { id: 'snap', label: snapOn ? 'Turn snapping off' : 'Turn snapping on', group: 'Timeline', keys: 'N', run: () => setSnapOn(v => !v) },
       { id: 'fit', label: 'Zoom timeline to fit', group: 'Timeline', keys: '\\', run: fitZoom },
       { id: 'words', label: 'Write out the speech / edit by words', group: 'Words', hint: 'transcript transcribe text', run: () => setTab('words') },
-      { id: 'deadair', label: 'Remove dead air and ums', group: 'Words', hint: 'silence pauses filler jump cut', run: () => act('remove_dead_air', { punch: true }) },
+      { id: 'tighten', label: 'Tighten: cut retakes, ums and pauses', group: 'Words', hint: 'auto cut mistakes false start silence dead air filler', run: () => act('tighten', {}) },
+      { id: 'tighten-fast', label: 'Tighten at a fast pace', group: 'Words', hint: 'auto cut jump cut silence', run: () => act('tighten', { pace: 'fast' }) },
+      { id: 'deadair', label: 'Remove dead air and ums only', group: 'Words', hint: 'silence pauses filler jump cut', run: () => act('remove_dead_air', { punch: true }) },
+      { id: 'punch-auto', label: 'Auto punch-ins on stressed lines', group: 'Motion', hint: 'zoom camera move emphasis', run: () => act('auto_punch', {}) },
+      { id: 'punch-off', label: 'Remove auto punch-ins', group: 'Motion', hint: 'zoom', run: () => act('auto_punch', { remove: true }) },
+      { id: 'short', label: 'Make a Short from the best part', group: 'Words', hint: 'reel tiktok clip vertical highlight', run: () => setTab('words') },
       { id: 'caps-on', label: 'Captions from speech: on', group: 'Words', hint: 'subtitles karaoke auto captions', run: () => act('set_captions', { on: true }) },
       { id: 'caps-off', label: 'Captions from speech: off', group: 'Words', hint: 'subtitles', run: () => act('set_captions', { on: false }) },
       ...W.CAPTION_STYLES.map(st => ({ id: `caps-${st}`, label: `Caption style: ${st}`, group: 'Words', hint: 'subtitles karaoke pop', run: () => act('set_captions', { on: true, style: st }) })),
@@ -758,7 +778,7 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
             ))}
           </nav>
           {tab === 'edit' && <Inspector project={project} sel={sel} setSel={setSel} commit={commit} act={act} time={time} kit={kit} onImport={openImport} assets={assets} />}
-          {tab === 'words' && <WordsPanel project={project} time={time} onSeek={seek} act={act} speech={speech} onTranscribe={transcribeAll} />}
+          {tab === 'words' && <WordsPanel project={project} time={time} onSeek={seek} act={act} speech={speech} onTranscribe={transcribeAll} sound={sound} />}
           {tab === 'lens' && <LensPanel lens={lens} onSeek={seek} onFix={fixFlag} onAskClaude={askClaude} canAsk />}
           {tab === 'claude' && <ClaudePanel key={pendingAsk || 'claude'} connected={!!claudeKey} chat={chat} send={askClaude} stop={() => abortRef.current?.abort()} connect={connectClaude} disconnect={disconnectClaude} pending={pendingAsk} />}
           {tab === 'code' && <CodePanel runScript={runScript} project={project} actions={A.ACTIONS} onExport={exportFile} onImport={importJSON} />}

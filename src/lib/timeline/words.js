@@ -125,7 +125,9 @@ export const CAPTION_DEFAULT = { on: true, style: 'karaoke', pos: 'lower', size:
  */
 export function captionCues(p, opts = {}) {
   const o = { ...CAPTION_DEFAULT, ...(p.captions || {}), ...opts };
-  const words = timelineWords(p);
+  // after: no captions for words said before this time, while the hook title at the start already shows them.
+  const after = o.after && p.texts?.some(t => t.hook && t.start < 0.05 && t.end >= o.after - 0.05) ? o.after : 0;
+  const words = timelineWords(p).filter(x => !after || x.t0 >= after - 0.01);
   const cues = [];
   let cur = null;
   for (const x of words) {
@@ -156,7 +158,7 @@ export function cueAt(cues, t) {
 /** Plain transcript of the edit, for Claude and the Code panel: "[3.20] words…" per line. */
 export function transcriptText(p, { from = 0, to = Infinity } = {}) {
   const lines = [];
-  for (const c of captionCues(p, { words: 12 })) {
+  for (const c of captionCues(p, { words: 12, after: 0 })) {
     if (c.t1 < from || c.t0 > to) continue;
     lines.push(`[${c.t0.toFixed(2)}–${c.t1.toFixed(2)}] ${c.words.map(x => x.w).join(' ')}`);
   }

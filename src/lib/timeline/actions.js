@@ -3,9 +3,10 @@
 // so a person, an AI and another program all edit the same way and every change can be undone.
 //
 // run(project, name, args, ctx) → { p, select?, note }   (throws Error with a plain-words reason)
-// ctx = { time, sel, kit, beats }  (the playhead, the selection and the music's beat grid)
+// ctx = { time, sel, kit, beats, sound }  (the playhead, the selection, the music's beat grid, waveform peaks by media id)
 import * as T from './timeline.js';
 import * as W from './words.js';
+import * as AC from './autocut.js';
 import { ZOOMS, beatSync, mergeLook, CLIP_LOOK_KEYS } from './pro.js';
 import { PRESETS } from '../editing/effectsProcessor.js';
 import { KITS, FORMATS } from '../autoedit/kits.js';
@@ -131,6 +132,42 @@ export const ACTIONS = [
       let { p: q, cut } = W.cutRanges(p, d.ranges);
       if (a.punch) q = W.punchAlternate(q, q.clips.filter(c => !before.has(c.id) || c.trans === 'cut').map(c => c.id));
       return { p: q, note: `Cut ${cut.toFixed(1)}s of dead air${d.fillers && a.fillers !== false ? ' and ums' : ''}` };
+    } },
+  { name: 'tighten', group: 'Words', label: 'Tighten: cut retakes, ums and long pauses', args: { pace: A('e', 'natural cuts pauses over 0.8s, fast over 0.5s, faster over 0.3s', { options: Object.keys(AC.PACES) }), mistakes: A('b', 'Cut false starts, retakes and doubled words (default true)'), fillers: A('b', 'Cut um, uh, erm (default true)'), pauses: A('b', 'Cut long pauses (default true)'), skip: A('s', 'Comma-separated finding ids to leave in (from review_cuts), e.g. "m4-6, f12"') },
+    run: (p, a) => {
+      if (!W.timelineWords(p).length) fail('There is no transcript yet. Write out the speech in the Words tab first.');
+      const r = AC.tighten(p, { pace: pick(a.pace, Object.keys(AC.PACES), 'pace') || 'natural', mistakes: a.mistakes !== false, fillers: a.fillers !== false, pauses: a.pauses !== false, skip: String(a.skip || '').split(',').map(x => x.trim()).filter(Boolean) });
+      if (!r.cut) return { p, note: 'Nothing to tighten: it is already tight' };
+      const m = r.plan.items.filter(i => i.kind === 'mistake' && !String(a.skip || '').includes(i.id)).length;
+      return { p: r.p, note: `Tightened: cut ${r.cut.toFixed(1)}s${m ? ` (${m} retake${m > 1 ? 's' : ''} or slip${m > 1 ? 's' : ''})` : ''}` };
+    } },
+  { name: 'auto_punch', group: 'Motion', label: 'Auto punch-ins on the stressed lines', args: { every: A('n', 'At most one punch-in per this many seconds (default 20, 8 … 60)'), remove: A('b', 'Take the auto punch-ins off again') },
+    run: (p, a, ctx) => {
+      if (a.remove) { const r = AC.removeAutoPunch(p); return { p: r.p, note: r.removed ? 'Auto punch-ins removed' : 'There were no auto punch-ins' }; }
+      if (!W.timelineWords(p).length && !p.clips.some(c => p.media.find(m => m.id === c.mediaId)?.kind === 'image')) fail('Punch-ins follow the speech. Write out the speech in the Words tab first.');
+      const every = a.every != null ? Math.max(8, Math.min(60, num(a.every, 'every'))) : 20;
+      const r = AC.autoPunch(p, { every, sound: ctx.sound || {} });
+      if (!r.made && !r.stills) return { p, note: 'No line to punch in on (clips that already zoom are left alone)' };
+      return { p: r.p, note: [r.made && `${r.made} punch-in${r.made > 1 ? 's' : ''} on stressed lines`, r.stills && `slow push-in on ${r.stills} photo${r.stills > 1 ? 's' : ''}`].filter(Boolean).join(', ') };
+    } },
+  { name: 'make_short', group: 'Words', label: 'Make a Short from the best part', args: { part: A('n', 'Which suggested part, 1 = best (from find_short_parts)'), from: A('n', 'Or your own start time'), to: A('n', 'And end time'), hook: A('s', 'Hook title for the first frame (default: the opening line, sentence case). Empty string = no hook title.'), min: A('n', 'Shortest length in seconds (default 30)'), max: A('n', 'Longest length in seconds (default 45)') },
+    run: (p, a, ctx) => {
+      let t0, t1, hook;
+      if (a.from != null || a.to != null) {
+        t0 = Math.max(0, num(a.from ?? 0, 'from')); t1 = Math.min(T.clipsLen(p), num(a.to ?? T.clipsLen(p), 'to'));
+        if (t1 - t0 < 3) fail('A Short needs at least 3 seconds.');
+        const first = AC.sentences(W.timelineWords(p)).find(s => s.t1 > t0 + 0.1);
+        hook = first ? AC.hookLine(first.text) : '';
+      } else {
+        const parts = AC.shortCandidates(p, { min: a.min != null ? num(a.min, 'min') : 30, max: a.max != null ? num(a.max, 'max') : 45, sound: ctx.sound || {} });
+        if (!parts.length) fail('There is no transcript yet. Write out the speech in the Words tab first.');
+        const k = Math.round(a.part ?? 1) - 1;
+        const c = parts[k] || fail(`There ${parts.length === 1 ? 'is only 1 part' : `are only ${parts.length} parts`} to pick from.`);
+        ({ t0, t1, hook } = c);
+      }
+      if (a.hook != null) hook = String(a.hook).slice(0, 80);
+      const q = AC.makeShort(p, { t0, t1, hook });
+      return { p: q, note: `Made a ${T.clipsLen(q).toFixed(0)}s Short (9:16, captions on${hook ? ', hook on the first frame' : ''}). Undo brings the full edit back.` };
     } },
   { name: 'set_captions', group: 'Words', label: 'Auto captions from the speech', args: { on: A('b', 'Show captions'), style: A('e', 'karaoke = word lights up, pop = word grows, box = word gets a box, reveal = words appear as said', { options: W.CAPTION_STYLES }), pos: A('e', 'Where', { options: ['top', 'center', 'lower'] }), size: A('e', 'Size', { options: T.TEXT_SIZES }), words: A('n', 'Most words on screen at once, 1 … 6') },
     run: (p, a) => {

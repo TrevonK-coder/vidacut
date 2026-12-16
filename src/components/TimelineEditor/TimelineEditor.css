@@ -335,3 +335,25 @@
 .te-autocap.box span.now { background: var(--accent); border-radius: 0.18em; padding: 0 0.12em; -webkit-text-stroke: 0; text-shadow: none; }
 .te-autocap.reveal span.next { visibility: hidden; }
 .te-autocap-chip { position: absolute; top: 60%; height: 36%; border-radius: 4px; background: #facc1522; border: 1px solid #facc1555; pointer-events: none; overflow: hidden; font-size: 0.55rem; color: #fde68a; white-space: nowrap; padding: 0 3px; line-height: 1.4; }
+
+/* ── Round three: Tighten, punch-ins, Shorts ── */
+.te-transcript span.drop { color: #fca5a5; text-decoration: line-through; text-decoration-color: #ef4444; }
+.te-transcript span.drop.pick { color: #fecaca; }
+.te-checks { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.te-finds, .te-parts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 32vh; overflow-y: auto; }
+.te-finds li { display: grid; grid-template-columns: 16px auto 1fr; align-items: start; gap: 8px; padding: 7px 9px; border-radius: 8px; background: #0f0f18; border: 1px solid #1d1d28; font-size: 0.8rem; line-height: 1.35; }
+.te-finds li input { width: 16px; height: 16px; margin: 1px 0 0; accent-color: #ef4444; }
+.te-finds li b { font-weight: 600; color: var(--text-primary, #e5e7eb); margin-right: 4px; }
+.te-finds li s { color: #fca5a5; text-decoration-color: #ef4444; }
+.te-finds li.off s { color: var(--text-muted); text-decoration: none; }
+.te-finds li.off b { color: var(--text-muted); }
+.te-find-t { background: none; border: 0; padding: 0; color: #a5b4fc; font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; }
+.te-find-t:hover { text-decoration: underline; }
+.te-parts { max-height: none; }
+.te-parts li { display: flex; flex-direction: column; gap: 5px; padding: 9px 10px; border-radius: 10px; background: #0f0f18; border: 1px solid #1d1d28; font-size: 0.8rem; }
+.te-parts li.on { border-color: var(--accent-primary, #6366f1); background: #14142a; }
+.te-parts label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.te-parts label input { accent-color: var(--accent-primary, #6366f1); }
+.te-part-head { font-variant-numeric: tabular-nums; }
+.te-part-hook { font-size: 0.95rem; font-weight: 600; color: #fff; line-height: 1.3; }
+.te-parts .te-btn { align-self: flex-start; padding: 4px 9px; font-size: 0.75rem; }
