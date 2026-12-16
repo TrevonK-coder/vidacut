@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } 
 import {
   ChevronLeft, Play, Pause, SkipBack, Scissors, Trash2, Undo2, Redo2, ZoomIn, ZoomOut, Maximize2,
   Download, Type, Save, RefreshCw, X, AlertTriangle, CheckCircle2, Cloud, FolderOpen, Search, Magnet,
-  Mic, Square, Activity, Bookmark, Sparkles, Gauge, SlidersHorizontal, Code2,
+  Mic, Square, Activity, Bookmark, Sparkles, Gauge, SlidersHorizontal, Code2, AudioLines,
 } from 'lucide-react';
+import * as W from '../../lib/timeline/words';
+import { transcribe } from '../../lib/speech/transcribe';
 import * as T from '../../lib/timeline/timeline';
 import * as A from '../../lib/timeline/actions';
 import { retention, storyLanes, beatTimes, zoomAt, mergeLook, ZOOMS, TRANSITION_INFO } from '../../lib/timeline/pro';
@@ -23,6 +25,7 @@ import Inspector from './Inspector';
 import CommandBar from './CommandBar';
 import Scopes from './Scopes';
 import { LensPanel, ClaudePanel, CodePanel } from './Panels';
+import WordsPanel from './Words';
 import './TimelineEditor.css';
 
 const fmtTime = s => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
@@ -357,6 +360,39 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
   const [pendingAsk, setPendingAsk] = useState('');
   const assistantRef = useRef(null);
   const abortRef = useRef(null);
+  // ── Speech to text: writes out each main-track clip once, kept with the edit ──
+  const [speech, setSpeech] = useState({ busy: false });
+  const transcribeRef = useRef(null);
+  const transcribeAll = async ({ model, language } = {}) => {
+    const ids = W.untranscribed(projectRef.current).filter(id => filesRef.current[id]);
+    if (!ids.length) { say(W.untranscribed(projectRef.current).length ? 'Add the missing clips first.' : 'Every clip is written out already.', true); return; }
+    const dl = {};
+    let wrote = 0;
+    try {
+      for (let k = 0; k < ids.length; k++) {
+        const id = ids[k], name = projectRef.current.media.find(m => m.id === id)?.name || 'clip';
+        setSpeech({ busy: true, text: `Clip ${k + 1} of ${ids.length}: reading…`, pct: null });
+        const r = await transcribe(filesRef.current[id], {
+          model, language,
+          onEvent: ev => {
+            if (ev.type === 'progress') {
+              dl[ev.file] = ev; const all = Object.values(dl);
+              const pct = Math.round(100 * all.reduce((a, x) => a + x.loaded, 0) / Math.max(1, all.reduce((a, x) => a + x.total, 0)));
+              setSpeech({ busy: true, text: `Downloading the speech model ${pct}%`, pct });
+            } else if (ev.type === 'status') setSpeech(v => ({ ...v, busy: true, text: `Clip ${k + 1} of ${ids.length} (${name}): ${ev.text.replace(/…$/, '').toLowerCase()}…`, pct: null }));
+          },
+        });
+        commit(p => ({ ...p, transcripts: { ...(p.transcripts || {}), [id]: { words: r.words, model, lang: language || 'auto' } } }));
+        wrote += r.words.length;
+      }
+      setSpeech({ busy: false });
+      say(`Wrote out ${wrote} words. Pick words and press Delete to cut them.`);
+    } catch (e) {
+      setSpeech({ busy: false, error: `Couldn't write out the speech: ${e.message}` });
+    }
+  };
+  transcribeRef.current = transcribeAll;
+
   const workRef = useRef(null);   // the edit as Claude changes it within one request
   const turnKey = useRef(null);
   const live = useRef({});
@@ -373,6 +409,7 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
       if (r.select) setSel(r.select);
       return r.note || 'Done';
     },
+    transcript: ({ from, to } = {}) => W.transcriptForAI(workRef.current, { from: from ?? -Infinity, to: to ?? Infinity }),
     frame: at => grabFrame(workRef.current, at, live.current.urls, getFormat(workRef.current.kitId && workRef.current.formatId)),
     retention: () => {
       const l = retention(workRef.current, getKit(workRef.current.kitId), { beats: live.current.beats, hasVoice: (workRef.current.audios || []).length > 0 });
@@ -404,6 +441,8 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
       script: steps => { const r = A.runScript(projectRef.current, steps, live.current); commit(r.p); return r.notes; },
       actions: A.ACTIONS.map(a => ({ name: a.name, label: a.label, args: Object.fromEntries(Object.entries(a.args).map(([k, v]) => [k, v.desc])) })),
       retention: () => retention(projectRef.current, getKit(projectRef.current.kitId), { beats: live.current.beats }),
+      transcript: () => W.timelineWords(projectRef.current).map(({ w, t0, t1, filler }, i) => ({ i, w, t0, t1, filler })),
+      transcribe: opts => transcribeRef.current?.(opts),
       seek: t => setTime(Math.max(0, +t || 0)), play: () => setPlaying(true), pause: () => setPlaying(false),
       undo: () => dispatch({ type: 'undo' }), redo: () => dispatch({ type: 'redo' }),
       export: { otio: () => toOTIO(projectRef.current), edl: () => toEDL(projectRef.current), json: () => toJSON(projectRef.current) },
@@ -448,6 +487,11 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
       { id: 'clear-range', label: 'Clear in / out', group: 'Playback', run: () => setRange(null) },
       { id: 'snap', label: snapOn ? 'Turn snapping off' : 'Turn snapping on', group: 'Timeline', keys: 'N', run: () => setSnapOn(v => !v) },
       { id: 'fit', label: 'Zoom timeline to fit', group: 'Timeline', keys: '\\', run: fitZoom },
+      { id: 'words', label: 'Write out the speech / edit by words', group: 'Words', hint: 'transcript transcribe text', run: () => setTab('words') },
+      { id: 'deadair', label: 'Remove dead air and ums', group: 'Words', hint: 'silence pauses filler jump cut', run: () => act('remove_dead_air', { punch: true }) },
+      { id: 'caps-on', label: 'Captions from speech: on', group: 'Words', hint: 'subtitles karaoke auto captions', run: () => act('set_captions', { on: true }) },
+      { id: 'caps-off', label: 'Captions from speech: off', group: 'Words', hint: 'subtitles', run: () => act('set_captions', { on: false }) },
+      ...W.CAPTION_STYLES.map(st => ({ id: `caps-${st}`, label: `Caption style: ${st}`, group: 'Words', hint: 'subtitles karaoke pop', run: () => act('set_captions', { on: true, style: st }) })),
       { id: 'scopes', label: scopes ? 'Hide colour scopes' : 'Show colour scopes', group: 'Colour', run: () => setScopes(v => !v) },
       { id: 'lens', label: 'Open the Retention lens', group: 'Panels', run: () => setTab('lens') },
       { id: 'claude', label: 'Open Claude', group: 'Panels', run: () => setTab('claude') },
@@ -581,6 +625,7 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
     const list = used.map(id => filesRef.current[id]);
     if (list.some(f => !f)) { setExp({ stage: 'error', error: 'Some clips have lost their file. Add them again from your device.' }); return; }
     const plan = T.toRenderPlan(project, id => used.indexOf(id));
+    if (project.captions?.on) plan.captions = { ...project.captions, cues: W.captionCues(project) };
     const music = project.music ? filesRef.current[project.music.mediaId] : null;
     setExp({ stage: 'render', pct: 0, status: 'Starting…', quality });
     try {
@@ -708,11 +753,12 @@ export default function TimelineEditor({ onBack, initial = null, initialFiles = 
 
         <aside className="te-side">
           <nav className="te-tabs" role="tablist">
-            {[['edit', <SlidersHorizontal size={14} key="i" />, 'Edit'], ['lens', <Gauge size={14} key="i" />, 'Lens'], ['claude', <Sparkles size={14} key="i" />, 'Claude'], ['code', <Code2 size={14} key="i" />, 'Code']].map(([id, icon, label]) => (
+            {[['edit', <SlidersHorizontal size={14} key="i" />, 'Edit'], ['lens', <Gauge size={14} key="i" />, 'Lens'], ['words', <AudioLines size={14} key="i" />, 'Words'], ['claude', <Sparkles size={14} key="i" />, 'Claude'], ['code', <Code2 size={14} key="i" />, 'Code']].map(([id, icon, label]) => (
               <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{icon} {label}</button>
             ))}
           </nav>
           {tab === 'edit' && <Inspector project={project} sel={sel} setSel={setSel} commit={commit} act={act} time={time} kit={kit} onImport={openImport} assets={assets} />}
+          {tab === 'words' && <WordsPanel project={project} time={time} onSeek={seek} act={act} speech={speech} onTranscribe={transcribeAll} />}
           {tab === 'lens' && <LensPanel lens={lens} onSeek={seek} onFix={fixFlag} onAskClaude={askClaude} canAsk />}
           {tab === 'claude' && <ClaudePanel key={pendingAsk || 'claude'} connected={!!claudeKey} chat={chat} send={askClaude} stop={() => abortRef.current?.abort()} connect={connectClaude} disconnect={disconnectClaude} pending={pendingAsk} />}
           {tab === 'code' && <CodePanel runScript={runScript} project={project} actions={A.ACTIONS} onExport={exportFile} onImport={importJSON} />}

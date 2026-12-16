@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Type, Music, Flag, Film, Mic, Layers } from 'lucide-react';
 import * as T from '../../lib/timeline/timeline';
 import { snap as snapTo } from '../../lib/timeline/pro';
+import { captionCues } from '../../lib/timeline/words';
 
 const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const LEFT = 12; // px of empty space before 0s
@@ -79,6 +80,7 @@ function Strip({ strip, from, len, speed, widthPx }) {
  */
 export default function Timeline({ project, px, time, onSeek, sel, setSel, commit, assets, beats, lanes, flags, range, snapOn, onDrop, scrollRef: outerRef }) {
   const drag = useDrag(px);
+  const cues = useMemo(() => (project.captions?.on ? captionCues(project) : []), [project]);
   const innerScroll = useRef(null);
   const scrollRef = outerRef || innerScroll;
   const [reorder, setReorder] = useState(null); // { id, dx }
@@ -255,6 +257,7 @@ export default function Timeline({ project, px, time, onSeek, sel, setSel, commi
         {/* Text */}
         <div className="te-track te-track-t" onPointerDown={emptyDown}>
           <span className="te-tag"><Type size={10} /> Text</span>
+          {cues.map((c, i) => <i key={`c${i}`} className="te-autocap-chip" style={{ left: c.t0 * px, width: Math.max(2, (c.t1 - c.t0) * px - 1) }}>{px >= 30 ? c.words.map(x => x.w).join(' ') : ''}</i>)}
           {project.texts.map(t => {
             const on = sel?.type === 'text' && sel.id === t.id;
             const own = [t.start, t.end], len = t.end - t.start;

@@ -30,7 +30,7 @@ const r3 = n => Math.round(n * 1000) / 1000;
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 
 export function emptyProject({ name = 'Untitled edit', formatId = '9:16', kitId = 'punchy', look = {} } = {}) {
-  return { version: 2, id: newId('p'), name, formatId, kitId, look, media: [], clips: [], texts: [], music: null, endCard: null, overlays: [], audios: [], markers: [] };
+  return { version: 2, id: newId('p'), name, formatId, kitId, look, media: [], clips: [], texts: [], music: null, endCard: null, overlays: [], audios: [], markers: [], transcripts: {}, captions: null };
 }
 
 export const TRANSITIONS = ['auto', 'cut', 'fade', 'flash', 'dip', 'punch'];
@@ -43,6 +43,7 @@ export function upgrade(p) {
     ...p,
     version: 2,
     overlays: p.overlays || [], audios: p.audios || [], markers: p.markers || [], texts: p.texts || [],
+    transcripts: p.transcripts || {}, captions: p.captions || null,
     clips: (p.clips || []).map(c => ({ look: {}, zoom: null, trans: 'auto', ...c })),
     music: p.music ? { duck: true, ...p.music } : null,
   };
@@ -141,7 +142,7 @@ export function splitAt(p, t) {
   if (offset < MIN_CLIP || clipLen(clip) - offset < MIN_CLIP) return p;
   const cut = r3(hit.source);
   const a = { ...clip, out: cut };
-  const b = { ...clip, id: newId('c'), in: cut };
+  const b = { ...clip, id: newId('c'), in: cut, trans: 'cut' }; // the second half continues the shot: no transition
   const clips = [...p.clips]; clips.splice(index, 1, a, b);
   return { ...p, clips };
 }

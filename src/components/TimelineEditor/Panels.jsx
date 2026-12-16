@@ -165,6 +165,9 @@ vidacut.project                    // the edit as data
 vidacut.run('split', { at: 3 })
 vidacut.script([{ action: 'zoom', clip: '2', preset: 'push' }])
 vidacut.actions                    // every action and its arguments
+vidacut.transcript()               // every word said, with its number and time
+vidacut.run('cut_words', { words: '4-6' })
+await vidacut.transcribe()         // write out the speech of new clips
 vidacut.undo(); vidacut.redo()`}</pre>
     </div>
   );
