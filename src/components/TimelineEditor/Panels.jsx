@@ -168,6 +168,11 @@ vidacut.actions                    // every action and its arguments
 vidacut.transcript()               // every word said, with its number and time
 vidacut.run('cut_words', { words: '4-6' })
 await vidacut.transcribe()         // write out the speech of new clips
+vidacut.reviewCuts({ pace: 'fast' }) // what Tighten would cut, finding by finding
+vidacut.run('tighten', { pace: 'fast', skip: 'm4-6' })
+vidacut.run('auto_punch', { every: 20 })
+vidacut.shortParts({ min: 30, max: 45 })
+vidacut.run('make_short', { part: 1 })
 vidacut.undo(); vidacut.redo()`}</pre>
     </div>
   );

@@ -30,11 +30,15 @@ How the edit works:
 - Voice and sound items sit at absolute times. Music runs under everything and ducks while people talk.
 - Text cards show between start and end. Keep them short: about 3 words a second is readable on a phone.
 - Speech: when clips are transcribed, get_transcript gives every word with its number and time. cut_words removes words (and the pause after them) by number; remove_dead_air cuts long pauses and ums; set_captions turns on word-by-word captions that follow the speech. Word numbers change after a cut, so read the transcript again before a second cut.
+- Tighten (tighten) cuts false starts, retakes, doubled words, ums and long pauses in one pass, and measures pauses after the word cuts so no join leaves a long gap. review_cuts shows what it would cut, each finding with an id; pass ids in skip to keep any of them. auto_punch zooms in on the stressed lines. find_short_parts and make_short turn a long edit into a 9:16 Short.
 - Clip colour adjustments add on top of the project look. Zoom keyframes: s ≥ 1 is how far in, x and y from -1 to 1 are where it looks.
 
 How to work:
 - Start with get_timeline unless you just saw it. Use look_at_frame when the picture matters (what is in a shot, where a face is, whether colour is off).
 - For talking clips, read the transcript first. Find the strongest line for the hook, cut rambling, repeats and false starts, and keep sentences whole so it still sounds natural.
+- Cutting speech, the way a good editor does: a retake keeps the LAST take; a false start, an abandoned fragment, a sentence said again, a soft lead-in ("yeah, I mean, it's pretty simple") followed by the real line, and a hesitation phrase at a sentence start ("uh, but I feel like, you know") can go. Leave deliberate emphasis, stylistic repetition and natural breaths. Never split a word, never cut a key noun that isn't repeated, and when unsure, leave it in: over-cutting is worse than under-cutting. After cutting, read the transcript again and fix the joins ("the the", stray words left between two cuts).
+- Camera moves need a reason: punch in on a stressed line for 2 to 6 seconds, about one every 20 seconds at most, and hold; one slow push across a still. Don't stack moves.
+- Words on screen: the speaker's own words, sentence case, no small all-caps labels, no clichés ("game changer", "level up", "unlock"), no emoji as icons. The accent colour goes on the one thing to look at. With captions on, don't add a title that repeats the sentence being said; show what the words don't (the number, the result). Keep titles and captions from touching.
 - For short-form, protect the first 3 seconds: words on screen in the first second, a cut or move within 3 seconds, a clear payoff, a call to action at the end. check_retention scores the edit against these rules.
 - Make the edit the person asked for. If the request is vague, make a strong first pass and say what you chose.
 - Never delete media or remove large parts of the edit unless asked.
@@ -44,6 +48,8 @@ const EXTRA_TOOLS = [
   { name: 'get_timeline', description: 'Read the whole edit: clips with ids and times, text, B-roll, sound, music and its beats, markers, the playhead and the selection.', input_schema: { type: 'object', properties: {} } },
   { name: 'look_at_frame', description: 'See the picture at a time on the timeline (as the viewer sees it, without captions). Use it to judge content, framing and colour.', input_schema: { type: 'object', properties: { at: { type: 'number', description: 'Timeline time in seconds' } }, required: ['at'] } },
   { name: 'get_transcript', description: 'Read what is said in the edit, word by word in play order: "number:word@time" (timeline seconds). Fillers (um, uh) are marked with *. Use the numbers with cut_words.', input_schema: { type: 'object', properties: { from: { type: 'number', description: 'Only words after this time' }, to: { type: 'number', description: 'Only words before this time' } } } },
+  { name: 'review_cuts', description: 'See what tighten would cut, without cutting: each false start, retake, doubled word and um with its id, words and time, and the pauses over the pace. Use the ids in tighten skip to keep any.', input_schema: { type: 'object', properties: { pace: { type: 'string', enum: ['natural', 'fast', 'faster'], description: 'Pause threshold: natural 0.8s, fast 0.5s, faster 0.3s' } } } },
+  { name: 'find_short_parts', description: 'Find the best parts of a long edit for a Short (whole sentences, a strong opening line, dense speech): up to 3 parts with times, the hook line and why. Then make_short with part.', input_schema: { type: 'object', properties: { min: { type: 'number', description: 'Shortest seconds (default 30)' }, max: { type: 'number', description: 'Longest seconds (default 45)' } } } },
   { name: 'check_retention', description: 'Run the Retention lens: a 0-100 score and the specific places the edit risks losing viewers, with fixes.', input_schema: { type: 'object', properties: {} } },
 ];
 
@@ -55,6 +61,8 @@ const EXTRA_TOOLS = [
  *   frame(at): Promise<string|null>,          // base64 JPEG of the picture at time `at`
  *   retention(): string,                      // the lens, as text
  *   transcript({ from, to }): string,         // the words said, numbered, with timeline times
+ *   reviewCuts({ pace }): string,             // what Tighten would cut
+ *   shortParts({ min, max }): string,         // the best parts for a Short
  *   beginTurn(), endTurn(),                   // group a turn's edits into one undo step
  * }
  */
@@ -120,6 +128,8 @@ export class Assistant {
     try {
       if (call.name === 'get_timeline') { onStep({ kind: 'tool', text: 'Reading the timeline' }); return ok(this.host.describe()); }
       if (call.name === 'get_transcript') { onStep({ kind: 'tool', text: 'Reading the transcript' }); return ok(this.host.transcript(input)); }
+      if (call.name === 'review_cuts') { onStep({ kind: 'tool', text: 'Looking for retakes and pauses' }); return ok(this.host.reviewCuts(input)); }
+      if (call.name === 'find_short_parts') { onStep({ kind: 'tool', text: 'Finding the best parts for a Short' }); return ok(this.host.shortParts(input)); }
       if (call.name === 'check_retention') { onStep({ kind: 'tool', text: 'Checking retention' }); return ok(this.host.retention()); }
       if (call.name === 'look_at_frame') {
         const at = Number(input.at);
